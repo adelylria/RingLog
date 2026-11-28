@@ -28,6 +28,7 @@ import javax.imageio.ImageIO;
 import com.adelylria.ringlog.database.Database;
 import com.adelylria.ringlog.importexport.service.ConflictResolutionService;
 import com.adelylria.ringlog.importexport.service.ResolutionRequest;
+import com.adelylria.ringlog.model.BirdStatuses;
 import com.adelylria.ringlog.model.EventType;
 import com.adelylria.ringlog.model.view.BirdEventDetail;
 import com.adelylria.ringlog.model.view.BirdEventTimelineItem;
@@ -694,6 +695,42 @@ public final class BirdEventUiTest {
                 "Each moment in the history must remain independently editable");
     }
 
+    public static void detailShowsEverySelectedBirdStatus() throws Exception {
+        String historical = "Valor antiguo, tal como se guardó";
+        BirdEventDetail detail = historyDetail(
+                41L, EventType.RINGING, "2024-12-28", "ELS RAFALS",
+                BirdStatuses.encode(List.of("F2", "E0", historical))
+        );
+        BirdEventRepository repository = new BirdEventRepository("unused.db") {
+            @Override
+            public Optional<BirdEventDetail> findDetail(long eventId) {
+                return Optional.of(detail);
+            }
+
+            @Override
+            public List<BirdEventTimelineItem> findEventsByBird(long birdId) {
+                return List.of();
+            }
+        };
+        CaptureDetailPanel panel = onEdt(() -> new CaptureDetailPanel(
+                repository, () -> { }, ignored -> { }
+        ));
+
+        SwingUtilities.invokeAndWait(() -> panel.setEventId(detail.id()));
+        waitForLabel(panel, "Estados del ave");
+        String statuses = onEdt(() -> descendants(panel, JTextArea.class).stream()
+                .filter(area -> "birdStatusDescription".equals(area.getName()))
+                .findFirst()
+                .orElseThrow()
+                .getText());
+        require(statuses.lines().toList().equals(List.of(
+                        "F2 · Lesiones previas y enfermedades — Presencia de garrapatas",
+                        "E0 · Manipulaciones — Extracción de sangre",
+                        historical
+                )),
+                "Read-only details must show every status in the order it was saved: " + statuses);
+    }
+
     private static BirdEventTimelineItem timelineEvent(
             long id,
             long birdId,
@@ -715,10 +752,20 @@ public final class BirdEventUiTest {
             String date,
             String place
     ) {
+        return historyDetail(id, type, date, place, null);
+    }
+
+    private static BirdEventDetail historyDetail(
+            long id,
+            EventType type,
+            String date,
+            String place,
+            String status
+    ) {
         return new BirdEventDetail(
                 id, 7L, "V33924", "TURDUS PHILOMELOS", type,
                 date, "17:35:00", place, null, null, null,
-                "U", "4", null, null, null, null, null, null,
+                "U", "4", null, null, null, status, null, null,
                 null, null, null, null, null, null, null, null,
                 null, null, null, null, null,
                 "Historia de la anilla", false, List.of()
@@ -1047,6 +1094,7 @@ public final class BirdEventUiTest {
         calendarExplainsDaysWithoutMatchingEntries();
         exactRingSearchSeparatesItsHistoryFromNoteMentions();
         detailShowsEveryFieldAndOffersIntegratedEditing();
+        detailShowsEverySelectedBirdStatus();
         detailHidesResolvedReviewWithoutDiscardingHistoryOrPhotos();
         detailConnectsAndNavigatesEveryEventOfTheSameBird();
         System.out.println("BirdEventUiTest: PASS");

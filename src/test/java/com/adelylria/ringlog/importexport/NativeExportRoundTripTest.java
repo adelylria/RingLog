@@ -34,9 +34,11 @@ import com.adelylria.ringlog.importexport.service.ConflictResolutionService;
 import com.adelylria.ringlog.importexport.service.ImportExecutionResult;
 import com.adelylria.ringlog.importexport.service.ImportTransactionService;
 import com.adelylria.ringlog.importexport.service.ResolutionRequest;
+import com.adelylria.ringlog.model.BirdStatuses;
 import com.adelylria.ringlog.storage.AppPaths;
 import com.adelylria.ringlog.storage.MediaPathResolver;
 import com.adelylria.ringlog.storage.PhotoArea;
+import com.adelylria.ringlog.storage.SQLiteBackupService;
 import com.adelylria.ringlog.testsupport.LegacyV52TestFixture;
 
 /** Lossless native-v1 ZIP/XLSX and stable-key round-trip contract. */
@@ -45,6 +47,97 @@ public final class NativeExportRoundTripTest {
     private static final Path LEGACY_FIXTURE = LegacyV52TestFixture.path();
 
     private NativeExportRoundTripTest() {
+    }
+
+    public static void multipleStatusesRemainOpaqueAndLosslessAcrossBackups() throws Exception {
+        Path root = Files.createTempDirectory("ringlog-multiple-status-transports-");
+        try {
+            AppPaths source = AppPaths.forDataRoot(root.resolve("source"));
+            Database.initialize(source.databasePath().toString());
+            String multiple = BirdStatuses.encode(List.of("F2", "E0"));
+            String reversed = BirdStatuses.encode(List.of("E0", "F2"));
+            String historic = "  F2, E0 · anotación histórica  ";
+            List<String> statuses = List.of(multiple, reversed, historic, "F2, E0", "B0");
+            try (Connection connection = Database.getConnection(source.databasePath().toString());
+                 Statement statement = connection.createStatement()) {
+                statement.executeUpdate("INSERT INTO species(stable_key, scientific_name) VALUES('50505050-5050-4050-8050-505050505055', 'Multiple status fixture')");
+                statement.executeUpdate("INSERT INTO bird(stable_key, ring_number, species_id) VALUES('60606060-6060-4060-8060-606060606066', 'STATUS-01', 1)");
+                try (PreparedStatement insert = connection.prepareStatement("""
+                        INSERT INTO bird_event(stable_key, bird_id, event_type, event_date,
+                            source_name, source_reference, status)
+                        VALUES(?, 1, ?, ?, 'Multiple status test', ?, ?)
+                        """)) {
+                    for (int index = 0; index < statuses.size(); index++) {
+                        insert.setString(1, "70707070-7070-4070-8070-00000000000" + (index + 1));
+                        insert.setString(2, index == 0 ? "RINGING" : "CONTROL");
+                        insert.setString(3, "2026-11-0" + (index + 1));
+                        insert.setString(4, "STATUS:" + index);
+                        insert.setString(5, statuses.get(index));
+                        insert.executeUpdate();
+                    }
+                }
+            }
+            String rawStatuses = "SELECT event_date || '|' || hex(status) FROM bird_event";
+            Set<String> expected = rows(source.databasePath(), rawStatuses);
+            Path nativeFile = new RingLogExporter(source.databasePath().toString())
+                    .exportTo(root.resolve("multiple-native")).file();
+            Path backup = new BackupExportService(source.databasePath().toString())
+                    .exportTo(root.resolve("multiple-backup")).file();
+            for (Path file : List.of(nativeFile, backup)) {
+                AppPaths target = AppPaths.forDataRoot(root.resolve("restore-" + file.getFileName()));
+                try (ImportPlan plan = new ImportCoordinator().analyze(file)) {
+                    Set<String> parsed = file.equals(nativeFile)
+                            ? plan.nativeModel().rows("events").stream().map(row -> row.value("status"))
+                                    .collect(java.util.stream.Collectors.toSet())
+                            : plan.backupV3Model().events().stream().map(row -> row.status())
+                                    .collect(java.util.stream.Collectors.toSet());
+                    require(parsed.equals(Set.copyOf(statuses)),
+                            "Native and backup readers must stage opaque status text, including commas and whitespace");
+                    ImportTransactionService importer = new ImportTransactionService(target.databasePath().toString(), target);
+                    require(importer.execute(plan).status() == ImportExecutionResult.Status.APPLIED,
+                            "Multiple and historical statuses must restore normally");
+                    require(importer.execute(plan).status() == ImportExecutionResult.Status.ALREADY_IMPORTED,
+                            "Repeated restore must not reinterpret or duplicate multi-status records");
+                    Path changed = rewriteFirstStatus(file, root.resolve("reordered-" + file.getFileName()),
+                            reversed, file.equals(nativeFile));
+                    try (ImportPlan changedPlan = new ImportCoordinator().analyze(changed)) {
+                        require(!plan.fingerprint().equals(changedPlan.fingerprint()),
+                                "Changing only the order of encoded states must change the raw-content fingerprint");
+                    }
+                }
+                require(expected.equals(rows(target.databasePath(), rawStatuses)),
+                        "All status bytes, selected order and legacy comma-containing text must round-trip unchanged");
+            }
+            AppPaths legacy = AppPaths.forDataRoot(root.resolve("legacy-service"));
+            LegacyImportService legacyImporter = new LegacyImportService(legacy.databasePath().toString(), legacy);
+            legacyImporter.importWorkbook(backup);
+            legacyImporter.importWorkbook(backup);
+            require(expected.equals(rows(legacy.databasePath(), rawStatuses)),
+                    "The public legacy v3 restore must also preserve multiple and legacy statuses byte-for-byte");
+            Path portableSnapshot = root.resolve("portable-data/ringlog.db");
+            new SQLiteBackupService().backup(source.databasePath(), portableSnapshot);
+            require(expected.equals(rows(portableSnapshot, rawStatuses)),
+                    "The portable copy's SQLite snapshot must preserve raw status without format conversion");
+        } finally {
+            deleteDirectory(root);
+        }
+    }
+
+    private static Path rewriteFirstStatus(Path source, Path destination, String status, boolean nativeFormat)
+            throws Exception {
+        try (InputStream input = Files.newInputStream(source); Workbook workbook = WorkbookFactory.create(input)) {
+            Sheet events = workbook.getSheet("events");
+            int column = -1;
+            for (Cell cell : events.getRow(0)) {
+                if ("status".equals(cell.getStringCellValue())) column = cell.getColumnIndex();
+            }
+            require(column >= 0, "The status fixture must have a status column");
+            replaceStringCell(events.getRow(1), column, nativeFormat
+                    ? "@V:" + java.util.Base64.getEncoder().encodeToString(status.getBytes(StandardCharsets.UTF_8))
+                    : status);
+            try (OutputStream output = Files.newOutputStream(destination)) { workbook.write(output); }
+        }
+        return destination;
     }
 
     public static void temperaturesRoundTripWithoutReinterpretingHistoricalWeather() throws Exception {
@@ -866,6 +959,7 @@ public final class NativeExportRoundTripTest {
     }
 
     public static void main(String[] args) throws Exception {
+        multipleStatusesRemainOpaqueAndLosslessAcrossBackups();
         temperaturesRoundTripWithoutReinterpretingHistoricalWeather();
         repeatedLongTextRemainsSelfVerifyingAndLossless();
         largeStreamingExportPreservesFlushedRowsOverflowTextAndBinaries();

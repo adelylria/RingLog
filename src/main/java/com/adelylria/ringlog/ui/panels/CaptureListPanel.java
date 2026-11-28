@@ -45,6 +45,7 @@ import javax.swing.Timer;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.filechooser.FileNameExtensionFilter;
+import javax.swing.filechooser.FileSystemView;
 
 import com.adelylria.ringlog.model.EventType;
 import com.adelylria.ringlog.diagnostics.SafeLog;
@@ -52,6 +53,7 @@ import com.adelylria.ringlog.model.view.BirdEventReportRow;
 import com.adelylria.ringlog.model.view.BirdEventTimelineItem;
 import com.adelylria.ringlog.repository.BirdEventRepository;
 import com.adelylria.ringlog.report.RecordReportFormat;
+import com.adelylria.ringlog.report.RecordReportException;
 import com.adelylria.ringlog.report.RecordReportResult;
 import com.adelylria.ringlog.report.RecordReportSelection;
 import com.adelylria.ringlog.report.RecordReportService;
@@ -113,6 +115,9 @@ public class CaptureListPanel extends JPanel {
     private int visibleLimit = PAGE_SIZE;
     private boolean updatingFilterOptions;
     private boolean exportInProgress;
+    private boolean reportDialogOpen;
+    private Path lastReportDirectory;
+    private Path rejectedReportDirectory;
     private ArchiveData archiveData = ArchiveData.empty();
     private List<BirdEventTimelineItem> filterResult = List.of();
     private ExactRingSearch filterSummary;
@@ -416,7 +421,7 @@ public class CaptureListPanel extends JPanel {
     }
 
     private void requestExport(RecordReportFormat format) {
-        if (exportInProgress || filterPending || loading) return;
+        if (exportInProgress || reportDialogOpen || filterPending || loading) return;
         List<BirdEventTimelineItem> filtered = filteredEvents();
         if (filtered.isEmpty()) {
             return;
@@ -479,46 +484,66 @@ public class CaptureListPanel extends JPanel {
         return List.copyOf(descriptions);
     }
 
-    private void chooseAndExport(
+    protected void chooseAndExport(
             RecordReportFormat format,
             RecordReportSelection selection
     ) {
-        JFileChooser chooser = new JFileChooser();
+        if (exportInProgress || reportDialogOpen) return;
+        reportDialogOpen = true;
+        try {
+            JFileChooser chooser = createReportChooser(format);
+            if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
+                return;
+            }
+            File selected = chooser.getSelectedFile();
+            if (selected == null) {
+                showExportError("Indica un nombre para guardar el informe.");
+                return;
+            }
+            Path chosen = selected.toPath();
+            if (!chosen.isAbsolute()) chosen = chooser.getCurrentDirectory().toPath().resolve(chosen);
+            Path destination = format.pathFor(chosen).toAbsolutePath().normalize();
+            boolean replacementApproved = false;
+            if (Files.exists(destination)) {
+                int answer = JOptionPane.showConfirmDialog(
+                        this,
+                        "Ya existe un archivo con ese nombre. ¿Quieres sustituirlo?",
+                        "Sustituir informe",
+                        JOptionPane.YES_NO_OPTION,
+                        JOptionPane.WARNING_MESSAGE
+                );
+                if (answer != JOptionPane.YES_OPTION) {
+                    return;
+                }
+                replacementApproved = true;
+            }
+            exportInBackground(format, selection, destination, replacementApproved);
+        } finally {
+            reportDialogOpen = false;
+        }
+    }
+
+    protected JFileChooser createReportChooser(RecordReportFormat format) {
+        File initialDirectory = lastReportDirectory != null && !lastReportDirectory.equals(rejectedReportDirectory)
+                ? lastReportDirectory.toFile() : FileSystemView.getFileSystemView().getDefaultDirectory();
+        JFileChooser chooser = new JFileChooser(initialDirectory);
         chooser.setDialogTitle("Guardar informe de registros");
         chooser.setAcceptAllFileFilterUsed(false);
         chooser.setFileFilter(new FileNameExtensionFilter(
                 format.toString(),
                 format.extension()
         ));
-        chooser.setSelectedFile(new File(
+        chooser.setSelectedFile(new File(chooser.getCurrentDirectory(),
                 "RingLog-registros-" + LocalDate.now() + "." + format.extension()
         ));
-        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
-            return;
-        }
-
-        Path destination = format.pathFor(chooser.getSelectedFile().toPath())
-                .toAbsolutePath()
-                .normalize();
-        if (Files.exists(destination)) {
-            int answer = JOptionPane.showConfirmDialog(
-                    this,
-                    "Ya existe un archivo con ese nombre. ¿Quieres sustituirlo?",
-                    "Sustituir informe",
-                    JOptionPane.YES_NO_OPTION,
-                    JOptionPane.WARNING_MESSAGE
-            );
-            if (answer != JOptionPane.YES_OPTION) {
-                return;
-            }
-        }
-        exportInBackground(format, selection, destination);
+        return chooser;
     }
 
     private void exportInBackground(
             RecordReportFormat format,
             RecordReportSelection selection,
-            Path destination
+            Path destination,
+            boolean replacementApproved
     ) {
         if (exportInProgress) return;
         String operation = "record_export_" + format.name().toLowerCase(Locale.ROOT);
@@ -538,7 +563,8 @@ public class CaptureListPanel extends JPanel {
                         format,
                         destination,
                         details,
-                        selection.activeFilters()
+                        selection.activeFilters(),
+                        replacementApproved
                 );
             }
 
@@ -549,6 +575,7 @@ public class CaptureListPanel extends JPanel {
                 exportButton.setEnabled(!filterPending && !loading && !filterResult.isEmpty());
                 try {
                     RecordReportResult result = get();
+                    lastReportDirectory = result.path().toAbsolutePath().normalize().getParent();
                     SafeLog.operationCompleted(operation,
                             Math.max(0, (System.nanoTime() - started) / 1_000_000L), result.recordCount());
                     showReportResult(result);
@@ -559,7 +586,23 @@ public class CaptureListPanel extends JPanel {
                 } catch (ExecutionException exception) {
                     Throwable cause = exception.getCause();
                     Throwable diagnostic = reportFailureCause(cause == null ? exception : cause);
-                    SafeLog.failure(operation, diagnostic);
+                    RecordReportException reportFailure = cause instanceof RecordReportException failure ? failure : null;
+                    String stage = reportFailure == null || reportFailure.stage() == null ? null
+                            : reportFailure.stage().name().toLowerCase(Locale.ROOT);
+                    SafeLog.failure(operation, diagnostic, stage);
+                    if (stage != null) {
+                        boolean retry;
+                        reportDialogOpen = true;
+                        try { retry = confirmReportLocationRetry(reportFailure.getMessage()); }
+                        finally { reportDialogOpen = false; }
+                        if (retry) {
+                            Path previousRejected = rejectedReportDirectory;
+                            rejectedReportDirectory = destination.toAbsolutePath().normalize().getParent();
+                            try { chooseAndExport(format, selection); }
+                            finally { rejectedReportDirectory = previousRejected; }
+                        }
+                        return;
+                    }
                     showExportError(diagnostic instanceof OutOfMemoryError
                             ? "No hay memoria suficiente para exportar esta selección. "
                                     + "Reduce el número de registros o acota los filtros y vuelve a exportar."
@@ -569,6 +612,12 @@ public class CaptureListPanel extends JPanel {
                 }
             }
         }.execute();
+    }
+
+    protected boolean confirmReportLocationRetry(String message) {
+        return JOptionPane.showOptionDialog(this, message, "No se pudo guardar el informe",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.ERROR_MESSAGE, null,
+                new String[]{"Elegir otra ubicación", "Cancelar"}, "Elegir otra ubicación") == 0;
     }
 
     protected void showReportResult(RecordReportResult result) {

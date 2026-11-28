@@ -96,7 +96,7 @@ final class ExcelRecordReportWriter {
     );
     private static final int[] BASE_COLUMN_WIDTHS = {
             14, 9, 17, 17, 29, 17, 28, 26, 23, 21, 31, 14, 14, 13,
-            13, 15, 13, 17, 17, 14, 18, 14, 13, 22, 12, 12, 12, 12,
+            13, 48, 13, 17, 17, 14, 18, 14, 13, 22, 12, 12, 12, 12,
             10, 11, 13, 11, 18, 20, 13, 25
     };
 
@@ -415,7 +415,12 @@ final class ExcelRecordReportWriter {
             int observationColumns,
             WorkbookStyles styles
     ) {
-        row.setHeightInPoints(30);
+        String birdStatus = RecordReportText.birdStatus(record.status());
+        // Leave room for wrapped descriptions, up to Excel's row height limit.
+        long statusLines = birdStatus == null ? 0 : birdStatus.lines()
+                .mapToLong(line -> Math.max(1, (line.length() + 39L) / 40))
+                .sum();
+        row.setHeightInPoints(Math.min(400, Math.max(30, statusLines * 15)));
         int column = 0;
         writeDate(row, column++, record.eventDate(), alternate, styles);
         writeTime(row, column++, record.eventTime(), alternate, styles);
@@ -432,7 +437,7 @@ final class ExcelRecordReportWriter {
         writeCoordinate(row, column++, record.longitude(), alternate, styles);
         writeText(row, column++, RecordReportText.coded(record.sexCode()), alternate, styles);
         writeText(row, column++, record.ageEuringCode(), alternate, styles);
-        writeText(row, column++, RecordReportText.birdStatus(record.status()), alternate, styles);
+        writeText(row, column++, birdStatus, alternate, styles);
         writeText(row, column++, record.dead() ? "Fallecida" : "Viva", alternate, styles);
         writeText(row, column++, RecordReportText.coded(record.birdCondition()), alternate, styles);
         writeText(row, column++, RecordReportText.coded(record.reproductiveStatus()), alternate, styles);

@@ -2,6 +2,8 @@ package com.adelylria.ringlog.ui;
 
 import java.awt.Component;
 import java.awt.Container;
+import java.io.File;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
@@ -17,7 +19,9 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import javax.swing.JButton;
+import javax.swing.JFileChooser;
 import javax.swing.JMenuItem;
+import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 
 import com.adelylria.ringlog.diagnostics.RingLogLogging;
@@ -107,7 +111,6 @@ public final class CaptureReportExportUiTest {
                 });
                 repository.failure = null;
             }
-            RingLogLogging.shutdown();
             String log = Files.readString(logging.logFile(), StandardCharsets.UTF_8);
             for (RecordReportFormat format : RecordReportFormat.values()) {
                 String operation = "record_export_" + format.name().toLowerCase(java.util.Locale.ROOT);
@@ -124,6 +127,7 @@ public final class CaptureReportExportUiTest {
                     "Species PRIVATE", "Filtro privado", "nota-privada", "mensaje privado")) {
                 require(!log.contains(secret), "Lifecycle logging must not expose destinations, filters or record data");
             }
+            destinationRetryKeepsTheFailedSelectionAndFormat(logging.logFile());
         } finally {
             RingLogLogging.shutdown();
             try (var paths = Files.walk(root)) {
@@ -132,12 +136,98 @@ public final class CaptureReportExportUiTest {
         }
     }
 
+    private static void destinationRetryKeepsTheFailedSelectionAndFormat(Path logFile) throws Exception {
+        Path root = Files.createTempDirectory("ringlog-report-ui-destination-");
+        try {
+            int previousPhases = count(Files.readString(logFile, StandardCharsets.UTF_8), "stage=prepare_destination");
+            MemoryRepository repository = new MemoryRepository();
+            TestPanel panel = edt(() -> new TestPanel(repository));
+            edt(() -> { panel.refresh(); return null; });
+            await(() -> Boolean.FALSE.equals(panel.getClientProperty("RingLog.filterPending")), "Timeline must load");
+            for (RecordReportFormat format : RecordReportFormat.values()) {
+                Path blocked = Files.createDirectory(root.resolve("destino-invalido-privado." + format.extension()));
+                panel.approveRetry = true;
+                panel.retryDestination = root.resolve("alternativa-privada-" + format.name());
+                Gate gate = new Gate();
+                repository.gate = gate;
+                int completed = panel.completed.get(), prompts = panel.retryPrompts.get();
+                edt(() -> { startWorker(panel, format, blocked); return null; });
+                require(gate.entered.await(5, TimeUnit.SECONDS), "The report must capture its selection before filters change");
+                try {
+                    edt(() -> {
+                        privateField(panel, "searchField", JTextField.class).setText("sin coincidencias");
+                        return null;
+                    });
+                    await(() -> Boolean.FALSE.equals(panel.getClientProperty("RingLog.filterPending")), "Changed filters must settle");
+                } finally { gate.release.countDown(); }
+                await(() -> panel.completed.get() == completed + 1, "Choosing another location must complete the original report");
+                require(panel.retryPrompts.get() == prompts + 1
+                                && panel.retriedSelection.get() == SELECTION && panel.retriedFormat.get() == format,
+                        "Retry must retain the exact immutable selection and format, even after the visible filters change");
+                require(repository.lastRequested.get().equals(SELECTION.eventIds())
+                                && Files.isRegularFile(format.pathFor(panel.retryDestination)) && Files.isDirectory(blocked),
+                        "Retry must export the original IDs to the chosen alternative without touching the rejected destination");
+                edt(() -> {
+                    require(privateField(panel, "searchField", JTextField.class).getText().equals("sin coincidencias"),
+                            "Retry must not reset or overwrite the user's current filter draft");
+                    privateField(panel, "searchField", JTextField.class).setText("");
+                    return null;
+                });
+                await(() -> Boolean.FALSE.equals(panel.getClientProperty("RingLog.filterPending")), "Reset search must settle");
+            }
+            String log = Files.readString(logFile, StandardCharsets.UTF_8);
+            require(count(log, "stage=prepare_destination") == previousPhases + RecordReportFormat.values().length,
+                    "Each actionable destination error must log its safe operation phase");
+            require(!log.contains("destino-invalido-privado") && !log.contains("alternativa-privada"),
+                    "Destination diagnostics must not include the selected path or filename");
+        } finally {
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    public static void chooserResolvesRelativeNamesAndCancellationDoesNotRead() throws Exception {
+        Path root = Files.createTempDirectory("ringlog-report-chooser-");
+        try {
+            MemoryRepository repository = new MemoryRepository();
+            ChooserPanel panel = edt(() -> new ChooserPanel(repository, root));
+            edt(() -> { panel.refresh(); return null; });
+            await(() -> Boolean.FALSE.equals(panel.getClientProperty("RingLog.filterPending")), "Timeline must load");
+            edt(() -> { panel.choose(RecordReportFormat.PDF); return null; });
+            require(repository.reportReads.get() == 0 && panel.unexpectedRequests.get() == 0,
+                    "Cancelling the chooser must not read/export, and nested menu actions must remain blocked");
+            panel.approve = true;
+            edt(() -> { panel.choose(RecordReportFormat.PDF); return null; });
+            await(() -> panel.result.get() != null, "Approved relative name must export");
+            require(panel.result.get().path().equals(root.resolve("nombre-relativo.pdf"))
+                            && repository.reportReads.get() == 1,
+                    "Relative filenames must resolve against the chooser directory rather than the process working directory");
+            edt(() -> {
+                JFileChooser next = panel.defaultChooser(RecordReportFormat.EXCEL);
+                require(next.getCurrentDirectory().toPath().toAbsolutePath().normalize().equals(root)
+                                && next.getSelectedFile().isAbsolute(),
+                        "A later chooser should suggest the successful directory and an absolute default filename");
+                return null;
+            });
+        } finally {
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
     private static void startWorker(CaptureListPanel panel, RecordReportFormat format, Path destination) {
+        startWorker(panel, format, SELECTION, destination);
+    }
+
+    private static void startWorker(CaptureListPanel panel, RecordReportFormat format,
+            RecordReportSelection selection, Path destination) {
         try {
             Method method = CaptureListPanel.class.getDeclaredMethod("exportInBackground",
-                    RecordReportFormat.class, RecordReportSelection.class, Path.class);
+                    RecordReportFormat.class, RecordReportSelection.class, Path.class, boolean.class);
             method.setAccessible(true);
-            method.invoke(panel, format, SELECTION, destination);
+            method.invoke(panel, format, selection, destination, false);
         } catch (ReflectiveOperationException exception) { throw new AssertionError(exception); }
     }
 
@@ -145,6 +235,11 @@ public final class CaptureReportExportUiTest {
         final AtomicInteger completed = new AtomicInteger(), failed = new AtomicInteger();
         final AtomicReference<String> lastError = new AtomicReference<>();
         final AtomicInteger repeatedRequests;
+        final AtomicInteger retryPrompts = new AtomicInteger();
+        final AtomicReference<RecordReportSelection> retriedSelection = new AtomicReference<>();
+        final AtomicReference<RecordReportFormat> retriedFormat = new AtomicReference<>();
+        volatile boolean approveRetry;
+        volatile Path retryDestination;
         TestPanel(MemoryRepository repository) {
             this(repository, new AtomicInteger());
         }
@@ -161,10 +256,55 @@ public final class CaptureReportExportUiTest {
             lastError.set(message);
             failed.incrementAndGet();
         }
+        @Override protected boolean confirmReportLocationRetry(String message) {
+            retryPrompts.incrementAndGet();
+            JButton export = find(this, "exportRecords", JButton.class);
+            for (Component component : export.getComponentPopupMenu().getComponents()) {
+                if (component instanceof JMenuItem item) item.doClick();
+            }
+            require(repeatedRequests.get() == 0, "Nested failure-dialog actions must not start another export");
+            return approveRetry;
+        }
+        @Override protected void chooseAndExport(RecordReportFormat format, RecordReportSelection selection) {
+            retriedFormat.set(format);
+            retriedSelection.set(selection);
+            if (retryDestination != null) startWorker(this, format, selection, retryDestination);
+        }
+    }
+
+    private static final class ChooserPanel extends CaptureListPanel {
+        final Path directory;
+        final AtomicInteger unexpectedRequests;
+        final AtomicReference<RecordReportResult> result = new AtomicReference<>();
+        boolean approve;
+        ChooserPanel(MemoryRepository repository, Path directory) { this(repository, directory, new AtomicInteger()); }
+        private ChooserPanel(MemoryRepository repository, Path directory, AtomicInteger requests) {
+            super(repository, ignored -> { }, () -> { }, (format, selection) -> requests.incrementAndGet());
+            this.directory = directory;
+            this.unexpectedRequests = requests;
+        }
+        void choose(RecordReportFormat format) { super.chooseAndExport(format, SELECTION); }
+        JFileChooser defaultChooser(RecordReportFormat format) { return super.createReportChooser(format); }
+        @Override protected JFileChooser createReportChooser(RecordReportFormat format) {
+            JFileChooser chooser = new JFileChooser(directory.toFile()) {
+                @Override public int showSaveDialog(Component parent) {
+                    JButton export = find(ChooserPanel.this, "exportRecords", JButton.class);
+                    for (Component component : export.getComponentPopupMenu().getComponents()) {
+                        if (component instanceof JMenuItem item) item.doClick();
+                    }
+                    return approve ? APPROVE_OPTION : CANCEL_OPTION;
+                }
+            };
+            chooser.setSelectedFile(new File("nombre-relativo"));
+            return chooser;
+        }
+        @Override protected void showReportResult(RecordReportResult exported) { result.set(exported); }
+        @Override protected void showExportError(String message) { throw new AssertionError(message); }
     }
 
     private static final class MemoryRepository extends BirdEventRepository {
         final AtomicInteger reportReads = new AtomicInteger();
+        final AtomicReference<List<Long>> lastRequested = new AtomicReference<>();
         volatile Gate gate;
         volatile RuntimeException failure;
         @Override public List<BirdEventTimelineItem> findTimeline() {
@@ -174,6 +314,7 @@ public final class CaptureReportExportUiTest {
         @Override public List<BirdEventReportRow> findReportRows(List<Long> ids) {
             require(!SwingUtilities.isEventDispatchThread(), "Report reads must not block the EDT");
             reportReads.incrementAndGet();
+            lastRequested.set(List.copyOf(ids));
             Gate waiting = gate;
             if (waiting != null) {
                 gate = null;
@@ -206,6 +347,13 @@ public final class CaptureReportExportUiTest {
         }
         return null;
     }
+    private static <T> T privateField(CaptureListPanel panel, String name, Class<T> type) {
+        try {
+            Field field = CaptureListPanel.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return type.cast(field.get(panel));
+        } catch (ReflectiveOperationException exception) { throw new AssertionError(exception); }
+    }
     private static <T> T edt(Supplier<T> action) throws Exception {
         AtomicReference<T> result = new AtomicReference<>();
         SwingUtilities.invokeAndWait(() -> result.set(action.get()));
@@ -219,6 +367,7 @@ public final class CaptureReportExportUiTest {
     private static void require(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
     public static void main(String[] args) throws Exception {
         reportWorkerRejectsDuplicatesRecoversAndLogsSafely();
+        chooserResolvesRelativeNamesAndCancellationDoesNotRead();
         System.out.println("CaptureReportExportUiTest: PASS");
     }
 }

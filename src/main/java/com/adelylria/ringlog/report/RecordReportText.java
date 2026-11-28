@@ -4,9 +4,11 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.List;
 import java.util.Locale;
 
 import com.adelylria.ringlog.model.BirdStatusCatalog;
+import com.adelylria.ringlog.model.BirdStatuses;
 
 import com.adelylria.ringlog.model.view.BirdEventDetail;
 
@@ -64,14 +66,16 @@ final class RecordReportText {
         return raw.equals(readable) ? raw : raw + " · " + readable;
     }
 
-    static String birdStatus(Object value) {
-        if (value == null || value.toString().isBlank()) {
+    static String birdStatus(String value) {
+        List<String> codes = BirdStatuses.decode(value);
+        if (codes.isEmpty()) {
             return null;
         }
-        String raw = value.toString().trim();
-        return BirdStatusCatalog.find(raw)
-                .map(BirdStatusCatalog.Entry::displayLabel)
-                .orElseGet(() -> coded(raw));
+        return String.join("\n", codes.stream()
+                .map(code -> BirdStatusCatalog.find(code)
+                        .map(BirdStatusCatalog.Entry::displayLabel)
+                        .orElseGet(() -> coded(code)))
+                .toList());
     }
 
     static String date(String isoDate) {

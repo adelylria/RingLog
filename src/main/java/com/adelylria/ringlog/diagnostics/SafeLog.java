@@ -57,6 +57,26 @@ public final class SafeLog {
         );
     }
 
+    /** Adds only a fixed export phase; paths, exception text and domain values remain excluded. */
+    public static void failure(String operation, Throwable failure, String stage) {
+        if (stage == null) {
+            failure(operation, failure);
+            return;
+        }
+        String safeOperation = LogSanitizer.label(operation);
+        String safeStage = switch (stage) {
+            case "prepare_destination", "write", "validate", "publish" -> stage;
+            default -> "unknown";
+        };
+        String reason = failure == null ? "UnknownFailure" : failure.getClass().getSimpleName();
+        if (!RingLogLogging.isPersistent()) {
+            System.err.println("RingLog operation_failure name=" + safeOperation
+                    + " reason=" + reason + " stage=" + safeStage);
+            return;
+        }
+        LOGGER.error("operation_failure name={} reason={} stage={}", safeOperation, reason, safeStage);
+    }
+
     public static void warning(String operation, Throwable failure) {
         String safeOperation = LogSanitizer.label(operation);
         String reason = failure == null ? "UnknownFailure" : failure.getClass().getSimpleName();

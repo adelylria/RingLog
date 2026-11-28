@@ -39,7 +39,6 @@ import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 
 import com.adelylria.ringlog.model.EventType;
-import com.adelylria.ringlog.model.BirdStatusCatalog;
 import com.adelylria.ringlog.model.input.BirdEventInput;
 import com.adelylria.ringlog.model.view.BirdEventDetail;
 import com.adelylria.ringlog.model.view.BirdLookup;
@@ -57,6 +56,7 @@ import com.adelylria.ringlog.ui.components.DateSelector;
 import com.adelylria.ringlog.ui.components.TimeSelector;
 import com.adelylria.ringlog.ui.components.TemperatureInput;
 import com.adelylria.ringlog.ui.components.EnvironmentSelector;
+import com.adelylria.ringlog.ui.components.BirdStatusSelector;
 import com.adelylria.ringlog.model.EnvironmentCategory;
 import com.adelylria.ringlog.model.view.EnvironmentOption;
 import com.adelylria.ringlog.ui.theme.RoundedBorder;
@@ -75,7 +75,7 @@ public class CapturePanel extends JPanel {
     private final JComboBox<PlaceSummary> placeCombo;
     private final JComboBox<CaptureMethodOption> captureMethodCombo;
     private final JComboBox<String> sexCombo;
-    private final JComboBox<BirdStatusChoice> statusCombo;
+    private final BirdStatusSelector statusSelector;
     private final JComboBox<String> conditionCombo;
     private final DateSelector dateSelector;
     private final TimeSelector timeSelector;
@@ -116,7 +116,9 @@ public class CapturePanel extends JPanel {
     private boolean mutationsEnabled = true;
     private long formGeneration;
     private final Map<String, MeasurementInput> measurementInputs = new LinkedHashMap<>();
-    private final FormChanges changes = new FormChanges(this, () -> photoDraft());
+    private final FormChanges changes = new FormChanges(this, () -> formDraft());
+
+    private Object formDraft() { return List.of(statusSelector.getCodes(), photoDraft()); }
 
     private Object photoDraft() {
         return photoEditor == null ? List.of() : List.of(photoEditor.pendingPhotos(), photoEditor.removedPhotos());
@@ -171,8 +173,7 @@ public class CapturePanel extends JPanel {
         this.placeCombo = placeSelector();
         this.captureMethodCombo = captureMethodSelector();
         this.sexCombo = combo("Sin indicar", "Macho", "Hembra");
-        this.statusCombo = birdStatusCombo();
-        this.statusCombo.setName("birdStatusField");
+        this.statusSelector = new BirdStatusSelector();
         this.conditionCombo = combo("Buen estado", "Regular", "Delicado", "Muerto");
         this.dateSelector = new DateSelector(LocalDate.now());
         this.timeSelector = new TimeSelector(LocalTime.now());
@@ -298,7 +299,7 @@ public class CapturePanel extends JPanel {
         timeSelector.setTime(LocalTime.now());
         locationTextField.setText("");
         resetCombo(sexCombo, "Sin indicar", "Macho", "Hembra");
-        resetBirdStatusCombo("B0");
+        statusSelector.setCodes(List.of("B0"));
         resetCombo(conditionCombo, "Buen estado", "Regular", "Delicado", "Muerto");
         ageEuringCodeField.setText("");
         reproductiveField.setText("");
@@ -392,7 +393,7 @@ public class CapturePanel extends JPanel {
         timeSelector.setTime(parseTime(detail.eventTime()));
         locationTextField.setText(text(detail.locationText()));
         selectCode(sexCombo, detail.sexCode());
-        selectBirdStatusCode(detail.status());
+        statusSelector.setEncodedValue(detail.status());
         selectCode(conditionCombo, detail.birdCondition());
         ageEuringCodeField.setText(text(detail.ageEuringCode()));
         reproductiveField.setText(text(detail.reproductiveStatus()));
@@ -491,7 +492,7 @@ public class CapturePanel extends JPanel {
         ), BorderLayout.NORTH);
         JPanel grid = grid();
         addField(grid, 0, "Sexo", sexCombo);
-        addField(grid, 1, "Estado", statusCombo);
+        addField(grid, 1, "Estado", statusSelector);
         addField(grid, 2, "Condición general", conditionCombo);
         addField(grid, 3, "Reproducción", reproductiveField);
         addField(grid, 4, "Intensidad de muda", moultIntensityField);
@@ -731,17 +732,6 @@ public class CapturePanel extends JPanel {
                 ? "Sin coordenadas"
                 : String.format(Locale.ROOT, "%.6f, %.6f", place.latitude(), place.longitude());
         return place + " · " + coordinates;
-    }
-
-    private static JComboBox<BirdStatusChoice> birdStatusCombo() {
-        JComboBox<BirdStatusChoice> combo = new JComboBox<>();
-        combo.setMaximumRowCount(16);
-        combo.setPreferredSize(new Dimension(260, combo.getPreferredSize().height));
-        combo.getAccessibleContext().setAccessibleName("Estado del ave");
-        combo.getAccessibleContext().setAccessibleDescription(
-                "Código y descripción oficial del estado observado en el ave"
-        );
-        return combo;
     }
 
     public void refreshEnvironmentOptions() {
@@ -1050,7 +1040,7 @@ public class CapturePanel extends JPanel {
                 parseOptionalInteger(numberFields.get("fat").getText()),
                 parseOptionalInteger(numberFields.get("muscle").getText()),
                 preservedRingerInitials,
-                selectedBirdStatusCode(),
+                statusSelector.encodedValue(),
                 reproductiveField.getText().trim(),
                 moultIntensityField.getText().trim(),
                 moultExtensionField.getText().trim(),
@@ -1113,38 +1103,6 @@ public class CapturePanel extends JPanel {
         combo.setSelectedIndex(0);
     }
 
-    private void resetBirdStatusCombo(String selectedCode) {
-        statusCombo.removeAllItems();
-        statusCombo.addItem(BirdStatusChoice.unspecified());
-        for (BirdStatusCatalog.Entry entry : BirdStatusCatalog.entries()) {
-            statusCombo.addItem(BirdStatusChoice.official(entry));
-        }
-        selectBirdStatusCode(selectedCode);
-    }
-
-    private void selectBirdStatusCode(String code) {
-        if (code == null || code.isBlank()) {
-            statusCombo.setSelectedIndex(0);
-            return;
-        }
-        String normalized = code.trim();
-        for (int index = 0; index < statusCombo.getItemCount(); index++) {
-            BirdStatusChoice choice = statusCombo.getItemAt(index);
-            if (choice.matches(normalized)) {
-                statusCombo.setSelectedIndex(index);
-                return;
-            }
-        }
-        BirdStatusChoice historical = BirdStatusChoice.historical(normalized);
-        statusCombo.addItem(historical);
-        statusCombo.setSelectedItem(historical);
-    }
-
-    private String selectedBirdStatusCode() {
-        BirdStatusChoice choice = (BirdStatusChoice) statusCombo.getSelectedItem();
-        return choice == null ? null : choice.code();
-    }
-
     private static void selectCode(JComboBox<String> combo, String value) {
         String display = value == null || value.isBlank()
                 ? "Sin indicar"
@@ -1157,34 +1115,6 @@ public class CapturePanel extends JPanel {
         }
         combo.addItem(display);
         combo.setSelectedItem(display);
-    }
-
-    private record BirdStatusChoice(String code, String label) {
-
-        private static BirdStatusChoice unspecified() {
-            return new BirdStatusChoice(null, "Sin indicar");
-        }
-
-        private static BirdStatusChoice official(BirdStatusCatalog.Entry entry) {
-            return new BirdStatusChoice(entry.code(), entry.displayLabel());
-        }
-
-        private static BirdStatusChoice historical(String code) {
-            String readable = UiKit.friendlyCode(code);
-            String label = code.equalsIgnoreCase(readable)
-                    ? code + " · Valor conservado del registro"
-                    : code + " · " + readable + " (valor conservado)";
-            return new BirdStatusChoice(code, label);
-        }
-
-        private boolean matches(String value) {
-            return code != null && code.equalsIgnoreCase(value);
-        }
-
-        @Override
-        public String toString() {
-            return label;
-        }
     }
 
     private void setNumber(String key, Number value) {

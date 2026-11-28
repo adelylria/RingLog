@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.DosFileAttributeView;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -11,6 +12,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.adelylria.ringlog.model.BirdStatuses;
 import com.adelylria.ringlog.model.EventType;
 import com.adelylria.ringlog.model.view.BirdEventDetail;
 import com.adelylria.ringlog.model.view.BirdEventReportRow;
@@ -414,6 +416,65 @@ public final class RecordReportServiceTest {
         }
     }
 
+    public static void newReportDoesNotReplaceAFileWithoutApproval() throws Exception {
+        Path directory = Files.createTempDirectory("ringlog-report-no-replacement-");
+        try {
+            Path destination = directory.resolve("informe.pdf");
+            Files.writeString(destination, "Informe anterior");
+
+            try {
+                new RecordReportService(FIXED_CLOCK).export(
+                        RecordReportFormat.PDF, destination, reportRows(), List.of(), false);
+                throw new AssertionError("A new report must not replace a file without approval");
+            } catch (RecordReportException exception) {
+                require(exception.stage() == RecordReportException.Stage.PREPARE_DESTINATION,
+                        "An unapproved destination must be recoverable before generating a report");
+            }
+            require("Informe anterior".equals(Files.readString(destination)),
+                    "An unapproved destination must keep its original bytes");
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    public static void readOnlyWindowsDestinationCanBeRetriedUnderAnotherName() throws Exception {
+        if (java.io.File.separatorChar != '\\') return;
+        Path directory = Files.createTempDirectory("ringlog-report-read-only-");
+        try {
+            if (!Files.getFileStore(directory).supportsFileAttributeView(DosFileAttributeView.class)) return;
+            RecordReportService service = new RecordReportService(FIXED_CLOCK);
+            for (RecordReportFormat format : RecordReportFormat.values()) {
+                Path destination = format.pathFor(directory.resolve("informe"));
+                Files.writeString(destination, "Informe anterior");
+                DosFileAttributeView attributes = Files.getFileAttributeView(destination, DosFileAttributeView.class);
+                attributes.setReadOnly(true);
+                try {
+                    service.export(format, destination, reportRows(), List.of(), true);
+                    throw new AssertionError("A read-only report must not be replaced");
+                } catch (RecordReportException exception) {
+                    require(exception.stage() == RecordReportException.Stage.PUBLISH
+                                    && exception.getCause() instanceof java.nio.file.AccessDeniedException,
+                            "Windows denying replacement must be identified at publication");
+                    require("Informe anterior".equals(Files.readString(destination)),
+                            "Windows denying replacement must leave the previous file intact");
+                } finally {
+                    attributes.setReadOnly(false);
+                }
+
+                Path alternate = format.pathFor(directory.resolve("informe-nuevo"));
+                var result = service.export(format, alternate, reportRows(), List.of(), false);
+                require(result.path().equals(alternate) && Files.size(alternate) > 100,
+                        "The same report must save under a different name after a denied replacement");
+            }
+            try (var files = Files.list(directory)) {
+                require(files.noneMatch(file -> file.getFileName().toString().endsWith(".tmp")),
+                        "Success and denied replacement must both clean up staging files");
+            }
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
     public static void aDestinationChangedDuringRenderingIsNeverOverwritten()
             throws Exception {
         Path directory = Files.createTempDirectory("ringlog-record-report-race-");
@@ -634,7 +695,47 @@ public final class RecordReportServiceTest {
         );
     }
 
+    public static void everySelectedBirdStatusAppearsInExcelAndPdf() throws Exception {
+        String historical = "Valor antiguo, anotado en campo";
+        String status = BirdStatuses.encode(List.of("F2", "E0", historical));
+        List<BirdEventReportRow> rows = List.of(BirdEventReportRow.fromDetail(details(status).get(0)));
+        List<String> expected = List.of(
+                "F2 · Lesiones previas y enfermedades — Presencia de garrapatas",
+                "E0 · Manipulaciones — Extracción de sangre",
+                historical
+        );
+        Path directory = Files.createTempDirectory("ringlog-report-status-");
+        try {
+            RecordReportService service = new RecordReportService(FIXED_CLOCK);
+            Path excel = service.export(RecordReportFormat.EXCEL, directory.resolve("statuses"),
+                    rows, List.of()).path();
+            try (Workbook workbook = WorkbookFactory.create(excel.toFile())) {
+                Sheet records = workbook.getSheet("Registros");
+                int column = headerColumns(records.getRow(3)).get("Estado");
+                Row row = records.getRow(4);
+                String value = row.getCell(column).getStringCellValue();
+                require(value.lines().toList().equals(expected) && row.getHeightInPoints() > 30,
+                        "Excel must show each status on its own line: " + value);
+            }
+
+            Path pdf = service.export(RecordReportFormat.PDF, directory.resolve("statuses"),
+                    rows, List.of()).path();
+            try (PDDocument document = Loader.loadPDF(pdf.toFile())) {
+                String value = new PDFTextStripper().getText(document).replaceAll("\\s+", " ");
+                for (String label : expected) {
+                    require(value.contains(label), "PDF must include the full status: " + label);
+                }
+            }
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
     private static List<BirdEventDetail> details() {
+        return details("CORRECT");
+    }
+
+    private static List<BirdEventDetail> details(String status) {
         BirdEventDetail first = new BirdEventDetail(
                 5,
                 2,
@@ -652,7 +753,7 @@ public final class RecordReportServiceTest {
                 1,
                 3,
                 "AR",
-                "CORRECT",
+                status,
                 "NONE",
                 "LOW",
                 "PARTIAL",
@@ -885,11 +986,14 @@ public final class RecordReportServiceTest {
         qualitativeThermalSensationDoesNotAcquireDegrees();
         temperatureIsOptionalAndSeparateFromThermalSensation();
         captureMethodAppearsInExcelAndPdf();
+        everySelectedBirdStatusAppearsInExcelAndPdf();
         deadConditionHasAReadableLabelInReports();
         excelContainsTheCompleteFilteredDataset();
         pdfStartsEachRecordOnItsOwnPage();
         exportSupportsLongDestinationNames();
         failedExportPreservesAnExistingFile();
+        newReportDoesNotReplaceAFileWithoutApproval();
+        readOnlyWindowsDestinationCanBeRetriedUnderAnotherName();
         aDestinationChangedDuringRenderingIsNeverOverwritten();
         excelPreservesLongNotesAcrossSafeColumns();
         pdfPreservesUnicodeInDynamicFields();

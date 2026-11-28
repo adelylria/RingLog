@@ -147,7 +147,8 @@ public class BirdEventEntity {
         fatScore = input.fatScore();
         muscleScore = input.muscleScore();
         ringerInitials = blankToNull(input.ringerInitials());
-        status = blankToNull(input.status());
+        String suppliedStatus = input.status();
+        status = suppliedStatus == null || suppliedStatus.isBlank() ? null : suppliedStatus;
         reproductiveStatus = blankToNull(input.reproductiveStatus());
         moultIntensity = blankToNull(input.moultIntensity());
         moultExtension = blankToNull(input.moultExtension());

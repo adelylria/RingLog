@@ -15,6 +15,7 @@ import java.util.Set;
 
 import com.adelylria.ringlog.database.Database;
 import com.adelylria.ringlog.model.EventType;
+import com.adelylria.ringlog.model.BirdStatuses;
 import com.adelylria.ringlog.model.input.BirdEventInput;
 import com.adelylria.ringlog.model.view.BirdEventDetail;
 import com.adelylria.ringlog.model.view.BirdEventTimelineItem;
@@ -692,6 +693,70 @@ public final class BirdEventRepositoryTest {
         );
     }
 
+    public static void multipleBirdStatusesCanBeSavedEditedAndCleared() throws Exception {
+        Path copy = copySeededDatabase();
+        try {
+            BirdEventRepository repository = new BirdEventRepository(copy.toString());
+            BirdEventInput original = eventInput("STATUS-MULTI-01", 1L, EventType.RINGING, 1L, null);
+            List<String> selected = List.of("F5", "B0", "Estado antiguo 🐦 \"literal\"; sin dividir");
+            String encoded = BirdStatuses.encode(selected);
+            long eventId = repository.insert(withStatus(original, encoded));
+            List<String> identity = eventTechnicalIdentity(copy, eventId);
+            require(encoded.equals(storedStatus(copy, eventId))
+                            && BirdStatuses.decode(repository.findDetail(eventId).orElseThrow().status()).equals(selected),
+                    "The existing TEXT/ORM field must retain an ordered multiple status selection exactly");
+
+            List<String> edited = List.of("B0", "E0");
+            repository.update(eventId, withStatus(original, BirdStatuses.encode(edited)));
+            require(BirdStatuses.decode(repository.findDetail(eventId).orElseThrow().status()).equals(edited)
+                            && BirdStatuses.decode(repository.findReportRows(List.of(eventId)).get(0).status()).equals(edited),
+                    "Editing must add and remove selections in both detail and report projections");
+            repository.update(eventId, withStatus(original, BirdStatuses.encode(List.of(" f5 "))));
+            require("F5".equals(storedStatus(copy, eventId)),
+                    "Returning to one selection must retain the simple official legacy representation");
+
+            String historical = "  Estado antiguo, sin código  ";
+            repository.update(eventId, withStatus(original, BirdStatuses.encode(List.of(historical))));
+            require(historical.equals(storedStatus(copy, eventId)),
+                    "Editing a historical value must preserve its original text, including spaces");
+
+            String opaque = BirdStatuses.ENCODED_PREFIX + "[\"F5\",\"B0\"]";
+            repository.update(eventId, withStatus(original, BirdStatuses.encode(List.of(opaque))));
+            require(BirdStatuses.decode(repository.findDetail(eventId).orElseThrow().status()).equals(List.of(opaque)),
+                    "A reserved-looking literal legacy value must survive ORM edits without becoming multiple statuses");
+
+            repository.update(eventId, withStatus(original, BirdStatuses.encode(List.of())));
+            require(storedStatus(copy, eventId) == null
+                            && repository.findDetail(eventId).orElseThrow().status() == null,
+                    "Clearing the last selection must persist SQL NULL");
+            require(identity.equals(eventTechnicalIdentity(copy, eventId)),
+                    "Editing statuses must preserve the event and bird identities and traceability");
+        } finally {
+            Files.deleteIfExists(copy);
+        }
+    }
+
+    private static BirdEventInput withStatus(BirdEventInput input, String status) {
+        return new BirdEventInput(
+                input.ringNumber(), input.speciesId(), input.eventType(), input.eventDate(), input.eventTime(),
+                input.placeId(), input.locationText(), input.sexCode(), input.ageEuringCode(), input.fatScore(),
+                input.muscleScore(), input.ringerInitials(), status, input.reproductiveStatus(),
+                input.moultIntensity(), input.moultExtension(), input.birdCondition(), input.returnStatus(),
+                input.wing(), input.p3(), input.torso(), input.weight(), input.observations(), input.clouds(),
+                input.rain(), input.thermalSensation(), input.wind(), input.captureType(), input.dead(),
+                input.captureMethodId(), input.temperatureCelsius()
+        );
+    }
+
+    private static String storedStatus(Path database, long eventId) throws Exception {
+        try (Connection connection = Database.getReadOnlyConnection(database.toString());
+             Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("SELECT status FROM bird_event WHERE id = " + eventId)) {
+            require(result.next(), "Expected the status fixture event");
+            return result.getString(1);
+        }
+    }
+
     public static void eventEditingUpdatesTheEntryWithoutLosingTraceability()
             throws Exception {
         Path copy = copySeededDatabase();
@@ -1161,6 +1226,7 @@ public final class BirdEventRepositoryTest {
             eventCreationRejectsInvalidBirdLifecycle();
             eventCreationRejectsInvalidMeasurements();
             ambientTemperatureIsOptionalIndependentAndBounded();
+            multipleBirdStatusesCanBeSavedEditedAndCleared();
             eventEditingUpdatesTheEntryWithoutLosingTraceability();
             eventEditingRejectsAnotherBirdRingAndRollsBack();
             failedEventInsertRollsBackNewBird();

@@ -30,6 +30,7 @@ import javax.swing.SwingWorker;
 import com.adelylria.ringlog.model.view.BirdEventDetail;
 import com.adelylria.ringlog.model.view.BirdEventTimelineItem;
 import com.adelylria.ringlog.model.BirdStatusCatalog;
+import com.adelylria.ringlog.model.BirdStatuses;
 import com.adelylria.ringlog.repository.BirdEventRepository;
 import com.adelylria.ringlog.ui.components.BirdHistoryPanel;
 import com.adelylria.ringlog.ui.components.DetailSection;
@@ -217,8 +218,11 @@ public class CaptureDetailPanel extends JPanel {
         selectedEvent.setFont(selectedEvent.getFont().deriveFont(Font.BOLD, 17f));
         identityCopy.add(selectedEvent);
         String eventSummary = selectedMomentSummary(detail);
-        if (hasText(detail.status())) {
-            eventSummary += " · " + displayBirdStatus(detail.status());
+        List<String> statusCodes = BirdStatuses.decode(detail.status());
+        if (statusCodes.size() == 1) {
+            eventSummary += " · " + displayBirdStatus(statusCodes.get(0));
+        } else if (statusCodes.size() > 1) {
+            eventSummary += " · " + statusCodes.size() + " estados del ave";
         }
         identityCopy.add(UiKit.muted(eventSummary));
         identity.add(identityCopy, BorderLayout.CENTER);
@@ -253,10 +257,16 @@ public class CaptureDetailPanel extends JPanel {
         bird.addRow("Anilla", detail.ringNumber());
         bird.addWrappingRow("Especie", detail.species());
         bird.addRow("Sexo", UiKit.friendlyCode(detail.sexCode()));
-        bird.addRow("Código de estado", statusCode(detail.status()));
-        bird.addRow("Categoría de estado", statusCategory(detail.status()));
-        bird.addWrappingRow("Estado del ave", statusDescription(detail.status()))
-                .setName("birdStatusDescription");
+        if (statusCodes.size() > 1) {
+            String statusDescriptions = String.join("\n", statusCodes.stream()
+                    .map(CaptureDetailPanel::displayBirdStatus).toList());
+            bird.addWrappingRow("Estados del ave", statusDescriptions).setName("birdStatusDescription");
+        } else {
+            String status = statusCodes.isEmpty() ? null : statusCodes.get(0);
+            bird.addRow("Código de estado", statusCode(status));
+            bird.addRow("Categoría de estado", statusCategory(status));
+            bird.addWrappingRow("Estado del ave", statusDescription(status)).setName("birdStatusDescription");
+        }
         bird.addRow("Condición general", UiKit.friendlyCode(detail.birdCondition()));
         bird.addRow("Estado vital", detail.dead() ? "Fallecida" : "Viva");
         photoGallery = new EventPhotoGallery(detail.photoPaths(), null, index -> openPhotoViewer(detail, index));

@@ -2,6 +2,8 @@ package com.adelylria.ringlog.ui;
 
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.GraphicsEnvironment;
+import java.awt.Window;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
@@ -16,15 +18,20 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
+import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JList;
 import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
 import javax.swing.JTextField;
+import javax.swing.JTextArea;
+import javax.swing.KeyStroke;
 import javax.swing.ScrollPaneConstants;
 
 import com.adelylria.ringlog.model.EventType;
+import com.adelylria.ringlog.model.BirdStatuses;
+import com.adelylria.ringlog.model.BirdStatusCatalog;
 import com.adelylria.ringlog.model.input.BirdEventInput;
 import com.adelylria.ringlog.model.view.BirdEventDetail;
 import com.adelylria.ringlog.model.view.PlaceSummary;
@@ -34,6 +41,7 @@ import com.adelylria.ringlog.repository.CatalogRepository;
 import com.adelylria.ringlog.ui.components.DateSelector;
 import com.adelylria.ringlog.ui.components.TimeSelector;
 import com.adelylria.ringlog.ui.components.EnvironmentSelector;
+import com.adelylria.ringlog.ui.components.BirdStatusSelector;
 import com.adelylria.ringlog.ui.panels.CapturePanel;
 import com.adelylria.ringlog.ui.panels.CaptureDetailPanel;
 import com.adelylria.ringlog.ui.theme.UiKit;
@@ -176,33 +184,28 @@ public final class CapturePanelTest {
                     "Starting a new entry must clear the previous age");
         });
         JComboBox<?> species = findNamed(panel, "speciesField", JComboBox.class);
-        JComboBox<?> status = findNamed(panel, "birdStatusField", JComboBox.class);
+        BirdStatusSelector status = findNamed(panel, "birdStatusField", BirdStatusSelector.class);
         waitFor(() -> species.getItemCount() == 1,
                 "The test species should be available in the form");
 
-        require(status != null && status.getItemCount() == 49,
-                "The status selector should contain 48 official states plus Sin indicar");
-        Object injuredByRing = null;
-        for (int index = 0; index < status.getItemCount(); index++) {
-            Object item = status.getItemAt(index);
-            if (item != null && item.toString().startsWith("F5 · ")) {
-                injuredByRing = item;
-                break;
-            }
-        }
-        require(injuredByRing != null,
-                "The official F5 status should be selectable with its description");
-        Object selectedStatus = injuredByRing;
+        require(status != null && status.getCodes().equals(List.of("B0")),
+                "New records should start with the existing B0 default");
+        List<String> selectedStatuses = List.of("F5", "L1", "E0");
         SwingUtilities.invokeAndWait(() -> {
             findNamed(panel, "ringNumberField", JTextField.class).setText("V12345");
             findNamed(panel, "ageEuringCodeField", JTextField.class).setText("4");
             species.setSelectedIndex(0);
-            status.setSelectedItem(selectedStatus);
+            status.setCodes(selectedStatuses);
             JComboBox<?> condition = fieldLabeled(panel, "Condición general", JComboBox.class);
             require(hasOption(condition, "Muerto"), "Muerto must be offered for new entries");
             condition.setSelectedItem("Muerto");
-            require(selectedStatus.equals(status.getSelectedItem()),
-                    "Selecting Muerto must not alter the independently selected official status");
+            require(selectedStatuses.equals(status.getCodes()),
+                    "Selecting Muerto must not alter the independently selected official states");
+            JTextArea summary = findNamed(status, "birdStatusSelectionSummary", JTextArea.class);
+            require(summary != null && summary.getLineWrap()
+                            && summary.getText().contains(BirdStatusCatalog.find("F5").orElseThrow().description())
+                            && summary.getText().contains(BirdStatusCatalog.find("L1").orElseThrow().description()),
+                    "Selected codes must always show their readable descriptions outside the dialog");
             require(!find(panel, JCheckBox.class).isSelected(),
                     "Selecting Muerto must not mark Ave fallecida automatically");
             findButton(panel, "Guardar evento").doClick();
@@ -210,8 +213,8 @@ public final class CapturePanelTest {
 
         require(saved.await(2, TimeUnit.SECONDS),
                 "Saving the form should deliver the selected bird status");
-        require(savedInput.get() != null && "F5".equals(savedInput.get().status()),
-                "Only the stable official code should be persisted");
+        require(savedInput.get() != null && selectedStatuses.equals(BirdStatuses.decode(savedInput.get().status())),
+                "Every stable official code in the selection should be persisted");
         require("DEAD".equals(savedInput.get().birdCondition()) && !savedInput.get().dead(),
                 "Condition must be saved independently of official status and vital state");
         require("4".equals(savedInput.get().ageEuringCode()),
@@ -310,6 +313,184 @@ public final class CapturePanelTest {
                 "The relocated Edad control must remain editable");
         require("DEAD".equals(editedInput.get().birdCondition()) && !editedInput.get().dead(),
                 "Editing must preserve the condition independently of the vital state");
+    }
+
+    public static void multipleStatesApplyCancelReopenAndSaveWithoutLosingHistoricalCodes() throws Exception {
+        if (GraphicsEnvironment.isHeadless()) return;
+        CatalogRepository catalog = new CatalogRepository("unused.db") {
+            @Override public List<SpeciesOption> findSpeciesOptions() { return List.of(); }
+            @Override public List<PlaceSummary> findPlaceSummaries() { return List.of(); }
+            @Override public List<com.adelylria.ringlog.model.view.CaptureMethodOption> findCaptureMethods() {
+                return List.of();
+            }
+            @Override public List<com.adelylria.ringlog.model.view.EnvironmentOption> findEnvironmentOptions() {
+                return List.of();
+            }
+        };
+        AtomicReference<BirdEventInput> saved = new AtomicReference<>();
+        AtomicInteger callbacks = new AtomicInteger();
+        CountDownLatch savingEntered = new CountDownLatch(1);
+        CountDownLatch savingRelease = new CountDownLatch(1);
+        BirdEventRepository repository = new BirdEventRepository("unused.db") {
+            @Override public void update(long id, BirdEventInput input) {
+                require(id == 31L, "Changing multiple states must update the original event");
+                savingEntered.countDown();
+                try {
+                    require(savingRelease.await(5, TimeUnit.SECONDS), "Release the deliberately delayed save");
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(exception);
+                }
+                saved.set(input);
+            }
+        };
+        CapturePanel[] holder = new CapturePanel[1];
+        SwingUtilities.invokeAndWait(() -> holder[0] = new CapturePanel(repository, catalog,
+                ignored -> callbacks.incrementAndGet(), () -> { }));
+        CapturePanel panel = holder[0];
+        String legacy = "<html>Estado histórico propio, sin código\n"
+                + "Descripción antigua extensa que debe ajustar su línea y conservarse literalmente. ".repeat(4);
+        List<String> initial = List.of("B0", "F5", legacy);
+        BirdStatusSelector selector = findNamed(panel, "birdStatusField", BirdStatusSelector.class);
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                panel.edit(detailWithStatuses(BirdStatuses.encode(initial)));
+                require(initial.equals(selector.getCodes()) && !panel.hasUnsavedChanges(),
+                        "Opening an event must load every state, including unknown historical text, without edits");
+            });
+            JDialog first = openStatusDialog(selector);
+            SwingUtilities.invokeAndWait(() -> {
+                require(descendantsOfType(first, JCheckBox.class).size() == BirdStatusCatalog.entries().size() + 1,
+                        "The chooser must offer all official states plus the event's removable historical value");
+                require("Histórico".equals(findNamed(first, "birdStatusOption-" + legacy, JCheckBox.class).getText())
+                                && descendantsOfType(first, JTextArea.class).stream().anyMatch(area -> area.getText().startsWith(legacy)),
+                        "Long historical values must be literal wrapping text beside a compact safe checkbox label");
+                JTextField search = findNamed(first, "birdStatusSearch", JTextField.class);
+                search.setText("zzzzz-no-hay-resultados");
+                JLabel noMatches = findNamed(first, "birdStatusNoMatches", JLabel.class);
+                require(noMatches.isVisible() && java.util.Arrays.stream(noMatches.getParent().getComponents())
+                                .filter(Component::isVisible).count() == 1,
+                        "A search without matches must explain the empty state without leftover group spacers");
+                search.setText("lesion en la pata");
+                require(findNamed(first, "birdStatusOption-F5", JCheckBox.class).getParent().isVisible(),
+                        "Search must match descriptions without requiring accents");
+                require(!findNamed(first, "birdStatusOption-B0", JCheckBox.class).getParent().isVisible(),
+                        "Search should hide unrelated choices without clearing their selection");
+                search.setText("");
+                findNamed(first, "birdStatusOption-L1", JCheckBox.class).doClick();
+                findNamed(first, "birdStatusOption-" + legacy, JCheckBox.class).doClick();
+                findNamed(first, "cancelBirdStatuses", JButton.class).doClick();
+                require(initial.equals(selector.getCodes()) && !panel.hasUnsavedChanges(),
+                        "Cancel must discard only the dialog draft and leave the event clean");
+            });
+            JDialog second = openStatusDialog(selector);
+            List<String> selected = List.of("B0", "F5", "L1", "X1");
+            SwingUtilities.invokeAndWait(() -> {
+                findNamed(second, "birdStatusOption-" + legacy, JCheckBox.class).doClick();
+                findNamed(second, "birdStatusOption-L1", JCheckBox.class).doClick();
+                findNamed(second, "birdStatusOption-X1", JCheckBox.class).doClick();
+                require(second.getRootPane().getDefaultButton() == findNamed(second, "applyBirdStatuses", JButton.class),
+                        "Enter should activate Aplicar through the dialog's default button");
+                second.getRootPane().getDefaultButton().doClick();
+                require(selected.equals(selector.getCodes()) && panel.hasUnsavedChanges(),
+                        "Applying several states must create one dirty draft without imposing clinical incompatibilities");
+                JTextArea summary = findNamed(selector, "birdStatusSelectionSummary", JTextArea.class);
+                require(summary.getText().contains("B0") && summary.getText().contains("X1")
+                                && !summary.getText().contains(legacy),
+                        "Applied states must remain readable and removed historical values must disappear");
+                findNamed(panel, "saveEventButton", JButton.class).doClick();
+                require(!findNamed(selector, "chooseBirdStatuses", JButton.class).isEnabled(),
+                        "The chooser button must be locked with the rest of the form during Save");
+            });
+            require(savingEntered.await(3, TimeUnit.SECONDS), "The multi-state save should enter the repository");
+            savingRelease.countDown();
+            waitFor(() -> callbacks.get() == 1, "Every selected state should finish saving");
+            require(selected.equals(BirdStatuses.decode(saved.get().status())),
+                    "Saving must retain all selected codes and omit the removed historical value");
+            SwingUtilities.invokeAndWait(() -> {
+                require(!panel.hasUnsavedChanges() && findNamed(selector, "chooseBirdStatuses", JButton.class).isEnabled(),
+                        "A successful save must clear dirty state and restore the chooser button");
+                panel.edit(detailWithStatuses(saved.get().status()));
+                require(selected.equals(selector.getCodes()) && !panel.hasUnsavedChanges(),
+                        "Reopening the saved event must restore the full multi-selection");
+            });
+            JDialog escaped = openStatusDialog(selector);
+            SwingUtilities.invokeAndWait(() -> {
+                findNamed(escaped, "clearBirdStatuses", JButton.class).doClick();
+                Object escape = escaped.getRootPane().getInputMap(javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW)
+                        .get(KeyStroke.getKeyStroke("ESCAPE"));
+                require(escape != null, "Escape must have a cancel action");
+                escaped.getRootPane().getActionMap().get(escape)
+                        .actionPerformed(new java.awt.event.ActionEvent(escaped, 0, "ESCAPE"));
+                require(selected.equals(selector.getCodes()) && !panel.hasUnsavedChanges(),
+                        "Escape must discard the dialog's clear operation without changing the form");
+            });
+            JDialog unspecified = openStatusDialog(selector);
+            SwingUtilities.invokeAndWait(() -> {
+                findNamed(unspecified, "clearBirdStatuses", JButton.class).doClick();
+                findNamed(unspecified, "applyBirdStatuses", JButton.class).doClick();
+                require(selector.getCodes().isEmpty() && panel.hasUnsavedChanges(),
+                        "Sin indicar must allow an explicitly empty state selection");
+                require(findNamed(selector, "birdStatusSelectionSummary", JTextArea.class).getText().isEmpty()
+                                && !findNamed(selector, "birdStatusSelectedScroll", JScrollPane.class).isVisible(),
+                        "An unspecified selection must show its label only once without an empty preview");
+                findNamed(panel, "saveEventButton", JButton.class).doClick();
+            });
+            waitFor(() -> callbacks.get() == 2, "The unspecified selection should finish saving");
+            require(saved.get().status() == null, "Sin indicar must save null rather than a UI label");
+            SwingUtilities.invokeAndWait(() -> {
+                selector.setCodes(BirdStatusCatalog.entries().stream().map(BirdStatusCatalog.Entry::code).toList());
+                JTextArea summary = findNamed(selector, "birdStatusSelectionSummary", JTextArea.class);
+                JScrollPane scroll = findNamed(selector, "birdStatusSelectedScroll", JScrollPane.class);
+                require(summary.getText().contains("B0") && summary.getText().contains("X9")
+                                && summary.getLineWrap() && scroll.getPreferredSize().height <= 160,
+                        "A large selection must retain every description in a compact scrollable summary");
+            });
+        } finally {
+            savingRelease.countDown();
+            SwingUtilities.invokeAndWait(() -> {
+                for (Window window : Window.getWindows()) {
+                    if (window instanceof JDialog dialog && "birdStatusDialog".equals(dialog.getName())) dialog.dispose();
+                }
+            });
+        }
+    }
+
+    private static JDialog openStatusDialog(BirdStatusSelector selector) throws Exception {
+        SwingUtilities.invokeLater(() -> findNamed(selector, "chooseBirdStatuses", JButton.class).doClick());
+        AtomicReference<JDialog> dialog = new AtomicReference<>();
+        waitFor(() -> {
+            for (Window window : Window.getWindows()) {
+                if (window instanceof JDialog candidate && candidate.isShowing()
+                        && "birdStatusDialog".equals(candidate.getName())) {
+                    dialog.set(candidate);
+                    return true;
+                }
+            }
+            return false;
+        }, "The state chooser should open a modal checkbox dialog");
+        return dialog.get();
+    }
+
+    private static <T extends Component> List<T> descendantsOfType(Component root, Class<T> type) {
+        java.util.ArrayList<T> result = new java.util.ArrayList<>();
+        if (type.isInstance(root)) result.add(type.cast(root));
+        if (root instanceof Container parent) for (Component child : parent.getComponents()) {
+            result.addAll(descendantsOfType(child, type));
+        }
+        return result;
+    }
+
+    private static BirdEventDetail detailWithStatuses(String status) {
+        BirdEventDetail source = historicalDetail();
+        return new BirdEventDetail(source.id(), source.birdId(), source.ringNumber(), source.species(), source.eventType(),
+                source.eventDate(), source.eventTime(), source.place(), source.locality(), source.locationText(),
+                source.captureType(), source.sexCode(), source.ageEuringCode(), source.fatScore(), source.muscleScore(),
+                source.ringerInitials(), status, source.reproductiveStatus(), source.moultIntensity(), source.moultExtension(),
+                source.birdCondition(), source.returnStatus(), source.wing(), source.p3(), source.torso(), source.weight(),
+                source.clouds(), source.rain(), source.thermalSensation(), source.wind(), source.latitude(), source.longitude(),
+                source.observations(), source.dead(), source.reviewStatus(), source.reviewNote(), source.photoPaths(),
+                source.speciesId(), source.placeId(), source.captureMethodId(), source.captureMethod(), source.temperatureCelsius());
     }
 
     @SuppressWarnings("unchecked")
@@ -727,6 +908,7 @@ public final class CapturePanelTest {
         timeSelectorCanRepresentAnUnknownTime();
         formEmbedsAccessibleDateAndTimeSelectors();
         birdStatusSelectorUsesTheOfficialCatalogAndStoresItsCode();
+        multipleStatesApplyCancelReopenAndSaveWithoutLosingHistoricalCodes();
         editModeUsesTheFormAndKeepsHistoricalCatalogValues();
         placeSelectorShowsCoordinatesInOptionsAndSelection();
         ambientTemperatureLoadsSavesAndClearsIndependentlyOfThermalSensation();

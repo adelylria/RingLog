@@ -2,8 +2,11 @@ package com.adelylria.ringlog.model;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /** Official bird-state codes used by the ringing form. */
 public final class BirdStatusCatalog {
@@ -71,6 +74,8 @@ public final class BirdStatusCatalog {
             entry("X8", "Muerto", "Lesión interna"),
             entry("X9", "Muerto", "Otras causas")
     );
+    private static final Map<String, Entry> ENTRIES_BY_CODE = ENTRIES.stream()
+            .collect(Collectors.toUnmodifiableMap(Entry::code, Function.identity()));
 
     private BirdStatusCatalog() {
     }
@@ -84,7 +89,7 @@ public final class BirdStatusCatalog {
             return Optional.empty();
         }
         String normalized = code.trim().toUpperCase(Locale.ROOT);
-        return ENTRIES.stream().filter(entry -> entry.code().equals(normalized)).findFirst();
+        return Optional.ofNullable(ENTRIES_BY_CODE.get(normalized));
     }
 
     public static String display(String code) {
