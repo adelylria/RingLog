@@ -377,6 +377,22 @@ public final class RecordReportServiceTest {
         }
     }
 
+    public static void exportSupportsLongDestinationNames() throws Exception {
+        Path directory = Files.createTempDirectory("ringlog-report-long-name-");
+        try {
+            RecordReportService service = new RecordReportService(FIXED_CLOCK);
+            for (RecordReportFormat format : RecordReportFormat.values()) {
+                Path destination = format.pathFor(directory.resolve("a".repeat(249)));
+                Files.writeString(destination, "Informe anterior");
+                RecordReportResult result = service.export(format, destination, reportRows(), List.of());
+                require(destination.equals(result.path()) && Files.size(destination) > 100,
+                        "A valid long filename must allow safe replacement in " + format);
+            }
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
     public static void failedExportPreservesAnExistingFile() throws Exception {
         Path directory = Files.createTempDirectory("ringlog-record-report-atomic-");
         try {
@@ -872,6 +888,7 @@ public final class RecordReportServiceTest {
         deadConditionHasAReadableLabelInReports();
         excelContainsTheCompleteFilteredDataset();
         pdfStartsEachRecordOnItsOwnPage();
+        exportSupportsLongDestinationNames();
         failedExportPreservesAnExistingFile();
         aDestinationChangedDuringRenderingIsNeverOverwritten();
         excelPreservesLongNotesAcrossSafeColumns();

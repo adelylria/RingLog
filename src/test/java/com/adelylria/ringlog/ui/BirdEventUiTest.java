@@ -2,8 +2,12 @@ package com.adelylria.ringlog.ui;
 
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.image.BufferedImage;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -19,7 +23,11 @@ import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
+import javax.imageio.ImageIO;
 
+import com.adelylria.ringlog.database.Database;
+import com.adelylria.ringlog.importexport.service.ConflictResolutionService;
+import com.adelylria.ringlog.importexport.service.ResolutionRequest;
 import com.adelylria.ringlog.model.EventType;
 import com.adelylria.ringlog.model.view.BirdEventDetail;
 import com.adelylria.ringlog.model.view.BirdEventTimelineItem;
@@ -27,9 +35,14 @@ import com.adelylria.ringlog.repository.BirdEventRepository;
 import com.adelylria.ringlog.repository.CatalogRepository;
 import com.adelylria.ringlog.report.RecordReportFormat;
 import com.adelylria.ringlog.report.RecordReportSelection;
+import com.adelylria.ringlog.storage.AppPaths;
+import com.adelylria.ringlog.storage.MediaPathResolver;
+import com.adelylria.ringlog.storage.PhotoArea;
 import com.adelylria.ringlog.ui.components.BirdEventCard;
 import com.adelylria.ringlog.ui.components.CalendarDatePicker;
 import com.adelylria.ringlog.ui.components.EmptyStatePanel;
+import com.adelylria.ringlog.ui.components.DetailSection;
+import com.adelylria.ringlog.ui.components.EventPhotoGallery;
 import com.adelylria.ringlog.ui.components.Sidebar;
 import com.adelylria.ringlog.ui.panels.CaptureListPanel;
 import com.adelylria.ringlog.ui.panels.CaptureDetailPanel;
@@ -542,9 +555,9 @@ public final class BirdEventUiTest {
                         && statusDescription.getLineWrap(),
                 "The complete status meaning should remain readable without being cut off");
         require(texts.contains("Notas de campo")
-                        && texts.contains("Archivo y revisión")
+                        && !texts.contains("Archivo y revisión")
                         && texts.contains("Sin fotografías"),
-                "Notes, review state and photo state must always be explicit");
+                "Notes and the photo gallery must remain visible without a redundant archive/review section");
         require(texts.contains("Edad") && texts.contains("Seguimiento"),
                 "The complete detail should group measurements and follow-up data clearly");
         require(onEdt(() -> descendants(panel, com.adelylria.ringlog.ui.components.DetailSection.class)
@@ -710,6 +723,135 @@ public final class BirdEventUiTest {
                 null, null, null, null, null,
                 "Historia de la anilla", false, List.of()
         );
+    }
+
+    public static void detailHidesResolvedReviewWithoutDiscardingHistoryOrPhotos() throws Exception {
+        Path root = Files.createTempDirectory("ringlog-review-detail-").toAbsolutePath().normalize();
+        CaptureDetailPanel[] holder = new CaptureDetailPanel[1];
+        String historicalNote = "Fecha y hora discrepaban entre los documentos originales.\n"
+                + "Esta nota forma parte del historial y debe conservarse al resolver ambas revisiones.";
+        try {
+            AppPaths paths = AppPaths.forDataRoot(root);
+            Database.initialize(paths.databasePath().toString());
+            Files.createDirectories(paths.eventPhotosDirectory());
+            Path photo = paths.eventPhotosDirectory().resolve("review-photo.png");
+            String photoReference = new MediaPathResolver(paths).toEventReference(PhotoArea.EVENTS, photo);
+            require(ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", photo.toFile()),
+                    "The isolated review fixture needs a readable photo");
+            try (var connection = Database.getConnection(paths.databasePath().toString());
+                 var statement = connection.createStatement()) {
+                statement.execute("""
+                        INSERT INTO species(id, stable_key, scientific_name)
+                        VALUES(1, 'review-species', 'Review species')
+                        """);
+                statement.execute("""
+                        INSERT INTO bird(id, stable_key, ring_number, species_id)
+                        VALUES(1, 'review-bird', 'REV-01', 1)
+                        """);
+                statement.execute("""
+                        INSERT INTO import_batch(
+                            id, stable_key, source_format, format_version, source_name, import_mode
+                        ) VALUES(1, 'review-batch', 'TEST', '1', 'Review fixture', 'MERGE')
+                        """);
+                try (var event = connection.prepareStatement("""
+                        INSERT INTO bird_event(
+                            id, stable_key, bird_id, event_type, event_date, event_time,
+                            review_status, review_note, observations
+                        ) VALUES(
+                            1, 'review-event', 1, 'RINGING', '2024-12-28', '10:30',
+                            'REVIEW', ?, 'Notas de campo conservadas'
+                        )
+                        """)) {
+                    event.setString(1, historicalNote);
+                    event.executeUpdate();
+                }
+                statement.execute("""
+                        INSERT INTO migration_conflict(
+                            id, stable_key, conflict_key, import_batch_id, event_id, ring_number,
+                            conflict_type, event_type, field_name, canonical_value, alternative_value, status
+                        ) VALUES
+                            (1, 'review-date', 'REVIEW-DATE', 1, 1, 'REV-01', 'FIELD_CONFLICT',
+                             'RINGING', 'event_date', '2024-12-28', '2024-12-29', 'PENDING_REVIEW'),
+                            (2, 'review-time', 'REVIEW-TIME', 1, 1, 'REV-01', 'FIELD_CONFLICT',
+                             'RINGING', 'event_time', '10:30', '10:35', 'PENDING_REVIEW')
+                        """);
+                try (var image = connection.prepareStatement("""
+                        INSERT INTO event_photo(id, stable_key, event_id, file_name, file_path, mime_type)
+                        VALUES(1, 'review-photo', 1, 'review-photo.png', ?, 'image/png')
+                        """)) {
+                    image.setString(1, photoReference);
+                    image.executeUpdate();
+                }
+            }
+            BirdEventRepository repository = new BirdEventRepository(paths);
+            require(repository.findDetail(1L).isPresent() && repository.findEventsByBird(1L).size() == 1,
+                    "The isolated fixture must expose one real event and its history");
+            holder[0] = onEdt(() -> new CaptureDetailPanel(repository, () -> { }));
+            CaptureDetailPanel panel = holder[0];
+            SwingUtilities.invokeAndWait(() -> panel.setEventId(1L));
+            waitForLabel(panel, "Anilla REV-01 · 1 registro");
+            requireReviewPresentation(panel, true, historicalNote);
+
+            ConflictResolutionService resolutions = new ConflictResolutionService(paths.databasePath().toString());
+            resolutions.resolve(1L, ResolutionRequest.canonical("Fecha confirmada"));
+            require("REVIEW".equals(repository.findDetail(1L).orElseThrow().reviewStatus()),
+                    "Resolving one of two conflicts must keep the event pending review");
+            SwingUtilities.invokeAndWait(() -> panel.setEventId(1L));
+            waitForLabel(panel, "Anilla REV-01 · 1 registro");
+            requireReviewPresentation(panel, true, historicalNote);
+
+            resolutions.resolve(2L, ResolutionRequest.alternative("Hora confirmada"));
+            BirdEventDetail resolved = repository.findDetail(1L).orElseThrow();
+            require("OK".equals(resolved.reviewStatus()) && historicalNote.equals(resolved.reviewNote())
+                            && "10:35".equals(resolved.eventTime()) && resolved.photoPaths().size() == 1,
+                    "Resolving the final conflict must retain review evidence and photos while applying the chosen time");
+            SwingUtilities.invokeAndWait(() -> panel.setEventId(1L));
+            waitForLabel(panel, "Anilla REV-01 · 1 registro");
+            requireReviewPresentation(panel, false, historicalNote);
+            try (var connection = Database.getConnection(paths.databasePath().toString());
+                 var statement = connection.createStatement();
+                 var result = statement.executeQuery("""
+                         SELECT COUNT(*) FROM migration_conflict
+                         WHERE event_id=1 AND status='RESOLVED'
+                         """)) {
+                require(result.next() && result.getInt(1) == 2,
+                        "Both conflicts must remain recorded as resolved rather than being deleted");
+            }
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                if (holder[0] != null) descendants(holder[0], EventPhotoGallery.class).forEach(EventPhotoGallery::dispose);
+            });
+            Path temporaryRoot = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
+            require(root.startsWith(temporaryRoot) && !root.equals(temporaryRoot),
+                    "Only this test's isolated temporary directory may be removed");
+            try (var files = Files.walk(root)) {
+                for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(file);
+            }
+        }
+    }
+
+    private static void requireReviewPresentation(CaptureDetailPanel panel, boolean pending, String historicalNote)
+            throws Exception {
+        onEdt(() -> {
+            List<String> labels = descendants(panel, JLabel.class).stream().map(JLabel::getText).toList();
+            require(!labels.contains("Archivo y revisión") && !labels.contains("Estado de revisión")
+                            && !labels.contains("Nota de revisión") && !labels.contains("Correcto")
+                            && !labels.contains("Fotografías"),
+                    "The removed archive section must not duplicate review or photo information");
+            long warnings = labels.stream().filter("Este registro necesita revisión"::equals).count();
+            List<JTextArea> reviewNotes = descendants(panel, JTextArea.class).stream()
+                    .filter(area -> historicalNote.equals(area.getText())).toList();
+            require(warnings == (pending ? 1 : 0) && reviewNotes.size() == (pending ? 1 : 0),
+                    "Only a pending review may show one warning and one copy of its historical note");
+            if (pending) require(reviewNotes.get(0).getLineWrap(), "The pending review note must wrap instead of being cut off");
+            require(labels.contains("Notas de campo") && labels.contains("1 / 1"),
+                    "Hiding review information must keep field notes and the existing photo available");
+            require(descendants(panel, DetailSection.class).stream().anyMatch(section ->
+                            descendants(section, JLabel.class).stream().anyMatch(label -> "El ave".equals(label.getText()))
+                                    && descendants(section, EventPhotoGallery.class).size() == 1),
+                    "The existing photo gallery must remain embedded in El ave throughout resolution");
+            return null;
+        });
     }
 
     private static CaptureListPanel populatedDiary() throws Exception {
@@ -905,6 +1047,7 @@ public final class BirdEventUiTest {
         calendarExplainsDaysWithoutMatchingEntries();
         exactRingSearchSeparatesItsHistoryFromNoteMentions();
         detailShowsEveryFieldAndOffersIntegratedEditing();
+        detailHidesResolvedReviewWithoutDiscardingHistoryOrPhotos();
         detailConnectsAndNavigatesEveryEventOfTheSameBird();
         System.out.println("BirdEventUiTest: PASS");
     }

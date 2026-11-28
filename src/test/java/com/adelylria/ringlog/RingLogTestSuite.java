@@ -47,6 +47,7 @@ import com.adelylria.ringlog.repository.CatalogRepositoryTest;
 import com.adelylria.ringlog.repository.EnvironmentCatalogRepositoryTest;
 import com.adelylria.ringlog.repository.EnvironmentCatalogPerformanceTest;
 import com.adelylria.ringlog.report.RecordReportServiceTest;
+import com.adelylria.ringlog.report.ExcelRecordReportWriterTest;
 import com.adelylria.ringlog.report.PdfRecordReportWriterTest;
 import com.adelylria.ringlog.storage.AppPathsTest;
 import com.adelylria.ringlog.storage.ApplicationStorageBootstrapTest;
@@ -57,6 +58,7 @@ import com.adelylria.ringlog.ui.BirdEventUiTest;
 import com.adelylria.ringlog.ui.ApplicationIconTest;
 import com.adelylria.ringlog.ui.CalendarDatePickerTest;
 import com.adelylria.ringlog.ui.CapturePanelTest;
+import com.adelylria.ringlog.ui.CaptureReportExportUiTest;
 import com.adelylria.ringlog.ui.CaptureListPositionTest;
 import com.adelylria.ringlog.ui.CaptureReturnNavigationTest;
 import com.adelylria.ringlog.ui.TemperatureInputTest;
@@ -143,6 +145,7 @@ public final class RingLogTestSuite {
                 LegacyImportServiceTest.class,
                 BackupExportServiceTest.class,
                 RecordReportServiceTest.class,
+                ExcelRecordReportWriterTest.class,
                 PdfRecordReportWriterTest.class,
                 BirdEventRepositoryTest.class,
                 CatalogRepositoryTest.class,
@@ -156,6 +159,7 @@ public final class RingLogTestSuite {
                 BirdEventUiTest.class,
                 CatalogFormTest.class,
                 CapturePanelTest.class,
+                CaptureReportExportUiTest.class,
                 CaptureListPositionTest.class,
                 CaptureReturnNavigationTest.class,
                 TemperatureInputTest.class,

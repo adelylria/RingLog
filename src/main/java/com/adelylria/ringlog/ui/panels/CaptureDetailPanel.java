@@ -232,15 +232,11 @@ public class CaptureDetailPanel extends JPanel {
         content.add(Box.createVerticalStrut(14));
 
         if ("REVIEW".equalsIgnoreCase(detail.reviewStatus())) {
-            JPanel reviewNotice = UiKit.sectionPanel();
-            reviewNotice.add(UiKit.valueLabel("Este registro necesita revisión"),
-                    BorderLayout.NORTH);
-            reviewNotice.add(UiKit.muted(hasText(detail.reviewNote())
+            DetailSection reviewNotice = new DetailSection("Este registro necesita revisión");
+            reviewNotice.addTextBlock(hasText(detail.reviewNote())
                     ? detail.reviewNote()
-                    : "Hay uno o más campos históricos pendientes de comprobar."),
-                    BorderLayout.CENTER);
-            content.add(reviewNotice);
-            content.add(Box.createVerticalStrut(14));
+                    : "Hay uno o más campos históricos pendientes de comprobar.");
+            addSection(reviewNotice);
         }
 
         DetailSection moment = new DetailSection("El momento");
@@ -325,17 +321,6 @@ public class CaptureDetailPanel extends JPanel {
         DetailSection notes = new DetailSection("Notas de campo");
         notes.addTextBlock(detail.observations()).setName("fieldNotesText");
         addSection(notes);
-
-        DetailSection archive = new DetailSection("Archivo y revisión");
-        archive.addRow("Estado de revisión", UiKit.friendlyCode(detail.reviewStatus()));
-        archive.addRow("Nota de revisión", detail.reviewNote());
-        archive.addRow(
-                "Fotografías",
-                detail.photoPaths().isEmpty()
-                        ? "Sin fotografías"
-                        : detail.photoPaths().size()
-        );
-        addSection(archive);
 
         content.revalidate();
         content.repaint();

@@ -13,8 +13,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.zip.Deflater;
+import javax.xml.parsers.ParserConfigurationException;
 
 import com.adelylria.ringlog.model.view.BirdEventReportRow;
+import org.apache.commons.compress.archivers.zip.Zip64Mode;
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
+import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.apache.poi.ss.usermodel.BorderStyle;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
@@ -26,12 +31,23 @@ import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.VerticalAlignment;
 import org.apache.poi.ss.usermodel.Workbook;
-import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.apache.poi.openxml4j.exceptions.OpenXML4JException;
+import org.apache.poi.openxml4j.opc.OPCPackage;
+import org.apache.poi.openxml4j.opc.PackageAccess;
+import org.apache.poi.util.XMLHelper;
+import org.apache.poi.xssf.eventusermodel.XSSFReader;
+import org.apache.poi.xssf.streaming.GZIPSheetDataWriter;
+import org.apache.poi.xssf.streaming.SheetDataWriter;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFColor;
 import org.apache.poi.xssf.usermodel.XSSFCellStyle;
 import org.apache.poi.xssf.usermodel.XSSFFont;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.xml.sax.Attributes;
+import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
+import org.xml.sax.helpers.DefaultHandler;
 
 final class ExcelRecordReportWriter {
 
@@ -90,8 +106,10 @@ final class ExcelRecordReportWriter {
             List<String> filters,
             LocalDateTime generatedAt
     ) throws IOException, RecordReportException {
-        try (XSSFWorkbook workbook = new XSSFWorkbook()) {
-            WorkbookStyles styles = new WorkbookStyles(workbook);
+        // Keep only a small row window and no unbounded shared-string table in memory.
+        // POI 5.5 close() also disposes the temporary sheet files after success or failure.
+        try (SXSSFWorkbook workbook = new ReportWorkbook()) {
+            WorkbookStyles styles = new WorkbookStyles(workbook.getXSSFWorkbook());
             writeSummary(workbook, records, filters, generatedAt, styles);
             writeRecords(workbook, records, filters, generatedAt, styles);
             try (OutputStream output = Files.newOutputStream(destination)) {
@@ -110,20 +128,35 @@ final class ExcelRecordReportWriter {
         if (!Files.isRegularFile(workbookFile) || Files.size(workbookFile) == 0) {
             throw new RecordReportException("El Excel generado está vacío.");
         }
-        try (InputStream input = Files.newInputStream(workbookFile);
-             Workbook workbook = WorkbookFactory.create(input)) {
-            Sheet summary = workbook.getSheet("Resumen");
-            Sheet records = workbook.getSheet("Registros");
-            if (summary == null || records == null
-                    || records.getRow(HEADER_ROW) == null
-                    || records.getLastRowNum() != HEADER_ROW + expectedRecords) {
+        try (OPCPackage archive = OPCPackage.open(workbookFile.toFile(), PackageAccess.READ)) {
+            XSSFReader reader = new XSSFReader(archive);
+            // Parse all generated XML through POI's secure reader and normal ZIP limits,
+            // without materializing every worksheet cell a second time.
+            try (InputStream styles = reader.getStylesData()) { parseSheet(styles, new DefaultHandler()); }
+            try (InputStream strings = reader.getSharedStringsData()) {
+                if (strings != null) parseSheet(strings, new DefaultHandler());
+            }
+            boolean summary = false;
+            SheetRows records = null;
+            XSSFReader.SheetIterator sheets = reader.getSheetIterator();
+            while (sheets.hasNext()) {
+                try (InputStream sheet = sheets.next()) {
+                    SheetRows rows = new SheetRows();
+                    parseSheet(sheet, rows);
+                    if ("Resumen".equals(sheets.getSheetName())) summary = true;
+                    if ("Registros".equals(sheets.getSheetName())) records = rows;
+                }
+            }
+            if (!summary || records == null || !records.header
+                    || records.lastRow != HEADER_ROW + expectedRecords
+                    || records.dataRows != expectedRecords) {
                 throw new RecordReportException(
                         "El Excel generado no coincide con los registros seleccionados."
                 );
             }
         } catch (RecordReportException exception) {
             throw exception;
-        } catch (RuntimeException exception) {
+        } catch (OpenXML4JException | SAXException | ParserConfigurationException | RuntimeException exception) {
             throw new RecordReportException(
                     "No se pudo verificar el Excel generado.",
                     exception
@@ -131,8 +164,33 @@ final class ExcelRecordReportWriter {
         }
     }
 
+    private static void parseSheet(InputStream stream, DefaultHandler handler)
+            throws SAXException, ParserConfigurationException, IOException {
+        var reader = XMLHelper.newXMLReader();
+        reader.setContentHandler(handler);
+        reader.parse(new InputSource(stream));
+    }
+
+    private static final class SheetRows extends DefaultHandler {
+        private int lastRow = -1;
+        private int dataRows;
+        private boolean header;
+
+        @Override
+        public void startElement(String uri, String localName, String name, Attributes attributes)
+                throws SAXException {
+            if (!"row".equals(localName)) return;
+            String reference = attributes.getValue("r");
+            int row = reference == null ? lastRow + 1 : Integer.parseInt(reference) - 1;
+            if (row <= lastRow) throw new SAXException("El Excel contiene filas duplicadas o desordenadas.");
+            lastRow = row;
+            if (row == HEADER_ROW) header = true;
+            if (row > HEADER_ROW) dataRows++;
+        }
+    }
+
     private static void writeSummary(
-            XSSFWorkbook workbook,
+            Workbook workbook,
             List<BirdEventReportRow> records,
             List<String> filters,
             LocalDateTime generatedAt,
@@ -272,7 +330,7 @@ final class ExcelRecordReportWriter {
     }
 
     private static void writeRecords(
-            XSSFWorkbook workbook,
+            Workbook workbook,
             List<BirdEventReportRow> records,
             List<String> filters,
             LocalDateTime generatedAt,
@@ -600,6 +658,42 @@ final class ExcelRecordReportWriter {
             throw new IllegalArgumentException("Texto mayor que el límite de Excel");
         }
         return text;
+    }
+
+    private static final class ReportWorkbook extends SXSSFWorkbook {
+        private ReportWorkbook() {
+            super(null, 128, true, false);
+            setZip64Mode(Zip64Mode.AsNeeded);
+        }
+
+        @Override
+        protected SheetDataWriter createSheetDataWriter() throws IOException {
+            return new GZIPSheetDataWriter() {
+                @Override
+                protected void outputEscapedString(String value) throws IOException {
+                    // Escape at serialization time, after POI checks the original cell length.
+                    super.outputEscapedString(com.adelylria.ringlog.importexport.SpreadsheetXmlText.encode(value));
+                }
+            };
+        }
+
+        @Override
+        @SuppressWarnings("deprecation") // Commons Compress exposes the stream's shared deflater here.
+        protected ZipArchiveOutputStream createArchiveOutputStream(OutputStream output) {
+            ZipArchiveOutputStream archive = new ZipArchiveOutputStream(output) {
+                @Override
+                public void putArchiveEntry(ZipArchiveEntry entry) throws IOException {
+                    // Inline historical text may repeat long control-character escapes. Bound
+                    // compression so those valid sheets pass the unchanged ZIP inflation guard.
+                    def.setStrategy(entry.getName().startsWith("xl/worksheets/")
+                            && entry.getName().endsWith(".xml")
+                            ? Deflater.HUFFMAN_ONLY : Deflater.DEFAULT_STRATEGY);
+                    super.putArchiveEntry(entry);
+                }
+            };
+            archive.setUseZip64(Zip64Mode.AsNeeded);
+            return archive;
+        }
     }
 
     private static final class WorkbookStyles {

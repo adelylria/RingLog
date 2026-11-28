@@ -47,6 +47,7 @@ import javax.swing.event.DocumentListener;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
 import com.adelylria.ringlog.model.EventType;
+import com.adelylria.ringlog.diagnostics.SafeLog;
 import com.adelylria.ringlog.model.view.BirdEventReportRow;
 import com.adelylria.ringlog.model.view.BirdEventTimelineItem;
 import com.adelylria.ringlog.repository.BirdEventRepository;
@@ -415,7 +416,7 @@ public class CaptureListPanel extends JPanel {
     }
 
     private void requestExport(RecordReportFormat format) {
-        if (filterPending || loading) return;
+        if (exportInProgress || filterPending || loading) return;
         List<BirdEventTimelineItem> filtered = filteredEvents();
         if (filtered.isEmpty()) {
             return;
@@ -519,6 +520,9 @@ public class CaptureListPanel extends JPanel {
             RecordReportSelection selection,
             Path destination
     ) {
+        if (exportInProgress) return;
+        String operation = "record_export_" + format.name().toLowerCase(Locale.ROOT);
+        long started = System.nanoTime();
         String previousText = exportButton.getText();
         exportInProgress = true;
         exportButton.setText("Exportando…");
@@ -526,6 +530,7 @@ public class CaptureListPanel extends JPanel {
         new SwingWorker<RecordReportResult, Void>() {
             @Override
             protected RecordReportResult doInBackground() throws Exception {
+                SafeLog.operationStarted(operation);
                 List<BirdEventReportRow> details = eventRepository.findReportRows(
                         selection.eventIds()
                 );
@@ -541,26 +546,24 @@ public class CaptureListPanel extends JPanel {
             protected void done() {
                 exportInProgress = false;
                 exportButton.setText(previousText);
-                    exportButton.setEnabled(!filterPending && !loading && !filterResult.isEmpty());
+                exportButton.setEnabled(!filterPending && !loading && !filterResult.isEmpty());
                 try {
                     RecordReportResult result = get();
-                    JOptionPane.showMessageDialog(
-                            CaptureListPanel.this,
-                            "Informe guardado correctamente.\n\n"
-                                    + result.recordCount() + " "
-                                    + (result.recordCount() == 1
-                                            ? "registro"
-                                            : "registros")
-                                    + "\n" + result.path(),
-                            "Informe listo",
-                            JOptionPane.INFORMATION_MESSAGE
-                    );
+                    SafeLog.operationCompleted(operation,
+                            Math.max(0, (System.nanoTime() - started) / 1_000_000L), result.recordCount());
+                    showReportResult(result);
                 } catch (InterruptedException exception) {
                     Thread.currentThread().interrupt();
+                    SafeLog.failure(operation, reportFailureCause(exception));
                     showExportError("La exportación se ha interrumpido.");
                 } catch (ExecutionException exception) {
                     Throwable cause = exception.getCause();
-                    showExportError(cause == null || cause.getMessage() == null
+                    Throwable diagnostic = reportFailureCause(cause == null ? exception : cause);
+                    SafeLog.failure(operation, diagnostic);
+                    showExportError(diagnostic instanceof OutOfMemoryError
+                            ? "No hay memoria suficiente para exportar esta selección. "
+                                    + "Reduce el número de registros o acota los filtros y vuelve a exportar."
+                            : cause == null || cause.getMessage() == null
                             ? "No se pudo crear el informe."
                             : cause.getMessage());
                 }
@@ -568,7 +571,25 @@ public class CaptureListPanel extends JPanel {
         }.execute();
     }
 
-    private void showExportError(String message) {
+    protected void showReportResult(RecordReportResult result) {
+        JOptionPane.showMessageDialog(
+                this,
+                "Informe guardado correctamente.\n\n"
+                        + result.recordCount() + " "
+                        + (result.recordCount() == 1 ? "registro" : "registros")
+                        + "\n" + result.path(),
+                "Informe listo", JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    private static Throwable reportFailureCause(Throwable failure) {
+        Throwable cause = failure;
+        for (int depth = 0; depth < 16 && cause.getCause() != null && cause.getCause() != cause; depth++) {
+            cause = cause.getCause();
+        }
+        return cause;
+    }
+
+    protected void showExportError(String message) {
         JOptionPane.showMessageDialog(
                 this,
                 message,

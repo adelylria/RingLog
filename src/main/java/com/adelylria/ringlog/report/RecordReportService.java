@@ -1,6 +1,7 @@
 package com.adelylria.ringlog.report;
 
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -61,11 +62,7 @@ public final class RecordReportService {
             }
             DestinationState initialDestination = DestinationState.read(output);
             Files.createDirectories(parent);
-            temporary = Files.createTempFile(
-                    parent,
-                    "." + output.getFileName() + ".",
-                    ".tmp"
-            );
+            temporary = Files.createTempFile(parent, ".ringlog-report-", ".tmp");
             LocalDateTime generatedAt = LocalDateTime.now(clock);
             switch (format) {
                 case EXCEL -> new ExcelRecordReportWriter().write(
@@ -95,6 +92,12 @@ public final class RecordReportService {
             return new RecordReportResult(output, snapshot.size(), format);
         } catch (RecordReportException exception) {
             throw exception;
+        } catch (AccessDeniedException exception) {
+            throw new RecordReportException(
+                    "No se pudo guardar el informe en la ubicación elegida. "
+                            + "Si el archivo está abierto, ciérralo. Puedes elegir otro nombre o carpeta.",
+                    exception
+            );
         } catch (IOException | RuntimeException exception) {
             throw new RecordReportException(
                     exception.getMessage() == null || exception.getMessage().isBlank()

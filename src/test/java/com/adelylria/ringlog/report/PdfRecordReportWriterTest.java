@@ -243,6 +243,51 @@ public final class PdfRecordReportWriterTest {
         }
     }
 
+    public static void validationRecognizesSplitMarkersAndRejectsMissingIdentity() throws Exception {
+        Path file = Files.createTempFile("ringlog-pdf-split-markers-", ".pdf");
+        try {
+            for (boolean includeTitle : new boolean[] {true, false}) {
+                try (PDDocument document = new PDDocument()) {
+                    for (int pageIndex = 0; pageIndex < 2; pageIndex++) {
+                        PDPage page = new PDPage();
+                        document.addPage(page);
+                        try (PDPageContentStream content = new PDPageContentStream(document, page)) {
+                            content.beginText();
+                            content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                            content.setLeading(18);
+                            content.newLineAtOffset(42, 720);
+                            if (pageIndex == 0) {
+                                content.showText("RINGLOG");
+                                content.newLine();
+                                content.showText(includeTitle ? "INFORME" : "DATOS");
+                                content.newLine();
+                                content.showText("DE");
+                                content.newLine();
+                                content.showText("REGISTROS");
+                            } else {
+                                content.showText("Registro con observaciones y acentos: Pollença.");
+                            }
+                            content.endText();
+                        }
+                    }
+                    document.save(file.toFile());
+                }
+                if (includeTitle) {
+                    PdfRecordReportWriter.validate(file, 1);
+                } else {
+                    try {
+                        PdfRecordReportWriter.validate(file, 1);
+                        throw new AssertionError("A PDF without the complete report title must still fail validation");
+                    } catch (RecordReportException expected) {
+                        // Streaming the text must retain the original identity checks.
+                    }
+                }
+            }
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
     private static List<PDFont> fonts(PDDocument document) throws Exception {
         Method load = PdfRecordReportWriter.class.getDeclaredMethod("loadRegularFont", PDDocument.class);
         load.setAccessible(true);
@@ -397,6 +442,7 @@ public final class PdfRecordReportWriterTest {
         unsupportedCharactersStillFailInsteadOfDisappearing();
         cachedTextPreservesShapingOperatorsAndRenderedPages();
         validationReadsContentOnTheLastPage();
+        validationRecognizesSplitMarkersAndRejectsMissingIdentity();
         System.out.println("PdfRecordReportWriterTest: PASS");
     }
 }

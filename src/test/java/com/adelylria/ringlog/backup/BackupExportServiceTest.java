@@ -54,6 +54,11 @@ public final class BackupExportServiceTest {
             BackupExportResult replaced = exporter.exportTo(fixture.backup());
             require(replaced.eventsCount() == 2 && Files.isRegularFile(replaced.file()),
                     "A new verified backup should atomically replace an older one");
+            Path longName = fixture.root().resolve("b".repeat(235) + ".xlsx");
+            Files.writeString(longName, "Previous backup at a valid long destination");
+            BackupExportResult longNamed = exporter.exportTo(longName);
+            require(longNamed.file().equals(longName) && longNamed.eventsCount() == 2,
+                    "A valid long destination name must not make the private temporary name too long");
 
             LegacyImportService sameDatabaseImport = new LegacyImportService(
                     fixture.sourceDatabase().toString(),

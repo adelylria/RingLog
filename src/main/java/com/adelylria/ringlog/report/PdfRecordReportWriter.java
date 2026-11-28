@@ -4,13 +4,13 @@ import java.awt.Color;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -95,10 +95,11 @@ final class PdfRecordReportWriter {
                         "El PDF generado no coincide con los registros seleccionados."
                 );
             }
-            String text = new PDFTextStripper().getText(document)
-                    .replaceAll("\\s+", " ")
-                    .toLowerCase(Locale.ROOT);
-            if (!text.contains("ringlog") || !text.contains("informe de registros")) {
+            RequiredReportText text = new RequiredReportText();
+            // Still parse every page, including its final content stream. Retaining all
+            // extracted text can exhaust a small heap after the PDF was written successfully.
+            new PDFTextStripper().writeText(document, text);
+            if (!text.complete()) {
                 throw new RecordReportException(
                         "No se pudo verificar el contenido del PDF generado."
                 );
@@ -110,6 +111,57 @@ final class PdfRecordReportWriter {
                     "No se pudo verificar el PDF generado.",
                     exception
             );
+        }
+    }
+
+    private static final class RequiredReportText extends Writer {
+        private static final String BRAND = "ringlog";
+        private static final String TITLE = "informe de registros";
+        private final StringBuilder tail = new StringBuilder(TITLE.length());
+        private boolean brandFound;
+        private boolean titleFound;
+
+        @Override
+        public void write(char[] characters, int offset, int length) {
+            java.util.Objects.checkFromIndexSize(offset, length, characters.length);
+            for (int index = offset; index < offset + length && !complete(); index++) {
+                accept(characters[index]);
+            }
+        }
+
+        @Override
+        public void write(String value, int offset, int length) {
+            java.util.Objects.checkFromIndexSize(offset, length, value.length());
+            for (int index = offset; index < offset + length && !complete(); index++) {
+                accept(value.charAt(index));
+            }
+        }
+
+        private void accept(char character) {
+            // Match the report's ASCII markers, normalizing the same whitespace as \\s+.
+            if (character == ' ' || character == '\t' || character == '\n'
+                    || character == '\r' || character == '\f' || character == '\u000b') {
+                if (!tail.isEmpty() && tail.charAt(tail.length() - 1) == ' ') return;
+                character = ' ';
+            } else if (character >= 'A' && character <= 'Z') {
+                character = (char) (character + ('a' - 'A'));
+            }
+            if (tail.length() == TITLE.length()) tail.deleteCharAt(0);
+            tail.append(character);
+            brandFound |= tail.indexOf(BRAND) >= 0;
+            titleFound |= tail.indexOf(TITLE) >= 0;
+        }
+
+        private boolean complete() {
+            return brandFound && titleFound;
+        }
+
+        @Override
+        public void flush() {
+        }
+
+        @Override
+        public void close() {
         }
     }
 
