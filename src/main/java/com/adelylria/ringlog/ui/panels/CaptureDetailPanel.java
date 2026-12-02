@@ -352,7 +352,7 @@ public class CaptureDetailPanel extends JPanel {
         back.setName("backToPhotoRecord");
         back.addActionListener(event -> closePhotoViewer(true));
         photoViewer.add(new PageHeader(
-                "FOTOGRAFÍAS DEL REGISTRO",
+                "ADJUNTOS DEL REGISTRO",
                 "Anilla " + UiKit.display(detail.ringNumber()),
                 detail.eventType() + " · " + UiKit.date(detail.eventDate()) + " · " + UiKit.display(detail.species()),
                 back

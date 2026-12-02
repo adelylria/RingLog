@@ -10,11 +10,13 @@ import java.util.function.Supplier;
 import javax.swing.JCheckBox;
 import javax.swing.AbstractButton;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JOptionPane;
 import javax.swing.text.JTextComponent;
 
 /** Compares raw draft values, including invalid input, without writing or validating the form. EDT only. */
 public final class FormChanges {
+    private static final Object SNAPSHOT_EXCLUDED = new Object();
     private final Container form;
     private final Supplier<?> extra;
     private Map<Component, Object> baseline = new LinkedHashMap<>();
@@ -63,6 +65,10 @@ public final class FormChanges {
         markClean();
         return true;
     }
+
+    static void excludeFromSnapshot(JComponent component) {
+        component.putClientProperty(SNAPSHOT_EXCLUDED, Boolean.TRUE);
+    }
     private boolean showConfirmation(JOptionPane pane) {
         var dialog = pane.createDialog(form, "Cambios sin guardar");
         try { dialog.setVisible(true); } finally { dialog.dispose(); }
@@ -74,6 +80,8 @@ public final class FormChanges {
         return state;
     }
     private static void collect(Component component, Map<Component, Object> state) {
+        if (component instanceof JComponent swing
+                && Boolean.TRUE.equals(swing.getClientProperty(SNAPSHOT_EXCLUDED))) return;
         if (component instanceof JComboBox<?> || component instanceof JCheckBox
                 || component instanceof JTextComponent text && text.isEditable()) {
             state.put(component, value(component));

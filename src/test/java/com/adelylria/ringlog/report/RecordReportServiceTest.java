@@ -269,7 +269,7 @@ public final class RecordReportServiceTest {
                                 "Clasificación histórica", "Ala (mm)", "P3 (mm)",
                                 "Tarso (mm)", "Peso (g)", "Grasa", "Músculo",
                                 "Nubes", "Lluvia", "Sensación térmica",
-                                "Viento", "Observaciones", "N.º de fotos",
+                                "Viento", "Observaciones", "N.º de adjuntos",
                                 "Archivo de origen", "Referencia de origen"
                         )),
                         "The federation export should contain every useful field");
@@ -292,9 +292,9 @@ public final class RecordReportServiceTest {
                                 && first.getCell(columns.get("Estado")).getStringCellValue()
                                         .equals("CORRECT · Correcto"),
                         "Coded fields should keep the federation code and its readable label");
-                require(first.getCell(columns.get("N.º de fotos")).getNumericCellValue()
+                require(first.getCell(columns.get("N.º de adjuntos")).getNumericCellValue()
                                 == 2,
-                        "The report should state how many linked photos exist");
+                        "The report should state how many linked attachments exist");
                 require(first.getCell(columns.get("Código de especie"))
                                 .getStringCellValue().equals("PARMAJ")
                                 && first.getCell(columns.get("Nombre científico"))
@@ -309,7 +309,7 @@ public final class RecordReportServiceTest {
                         "The report should retain imported-record provenance");
                 require(first.getCell(columns.get("Latitud")).getCellStyle()
                                 .getDataFormatString().contains("00000")
-                                && first.getCell(columns.get("N.º de fotos")).getCellStyle()
+                                && first.getCell(columns.get("N.º de adjuntos")).getCellStyle()
                                         .getDataFormatString().equals("0"),
                         "Coordinates and integer counts should use appropriate formats");
                 Row second = records.getRow(5);

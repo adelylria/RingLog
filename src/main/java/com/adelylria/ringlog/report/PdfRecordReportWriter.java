@@ -472,7 +472,7 @@ final class PdfRecordReportWriter {
                 field("Peso", RecordReportText.unit(record.weight(), "g")),
                 field("Grasa", RecordReportText.display(record.fatScore())),
                 field("Músculo", RecordReportText.display(record.muscleScore())),
-                field("Fotos vinculadas", Integer.toString(record.photoCount()))
+                field("Adjuntos vinculados", Integer.toString(record.photoCount()))
         );
     }
 

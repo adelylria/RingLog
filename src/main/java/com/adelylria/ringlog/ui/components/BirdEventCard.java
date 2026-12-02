@@ -135,6 +135,14 @@ public class BirdEventCard extends SurfacePanel {
 
     private void addPhoto(String photoPath) {
         if (photoPath == null || photoPath.isBlank()) return;
+        if (EventPhotoGallery.isPdf(photoPath)) {
+            JLabel document = UiKit.chip("PDF");
+            document.setName("eventCardPdf");
+            document.setToolTipText("Documento PDF adjunto");
+            document.getAccessibleContext().setAccessibleName("Documento PDF adjunto");
+            add(document, BorderLayout.WEST);
+            return;
+        }
         thumbnail = new PhotoThumbnail(photoPath);
         thumbnail.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 2));
         add(thumbnail, BorderLayout.WEST);

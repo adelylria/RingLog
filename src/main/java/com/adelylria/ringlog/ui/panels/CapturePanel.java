@@ -64,6 +64,10 @@ import com.adelylria.ringlog.ui.theme.UiKit;
 
 public class CapturePanel extends JPanel {
 
+    private static final String SEX_UNIDENTIFIED = "Sin identificar";
+    private static final String SEX_MALE = "Macho";
+    private static final String SEX_FEMALE = "Hembra";
+
     private final BirdEventRepository eventRepository;
     private final CatalogRepository catalogRepository;
     private final Consumer<Long> onSaved;
@@ -101,6 +105,7 @@ public class CapturePanel extends JPanel {
     private Long editingEventId;
     private String preservedRingerInitials;
     private String preservedCaptureType;
+    private String preservedUnidentifiedSexCode;
     private Long pendingSpeciesId;
     private Long pendingPlaceId;
     private SpeciesOption pendingSpeciesFallback;
@@ -134,6 +139,7 @@ public class CapturePanel extends JPanel {
             return false;
         }
         if (!changes.confirmDiscard()) return false;
+        statusSelector.closeChooser();
         ringLookupTimer.stop();
         catalogLoadGeneration++;
         captureMethodLoadGeneration++;
@@ -172,7 +178,7 @@ public class CapturePanel extends JPanel {
         this.eventTypeCombo = new JComboBox<>(EventType.values());
         this.placeCombo = placeSelector();
         this.captureMethodCombo = captureMethodSelector();
-        this.sexCombo = combo("Sin indicar", "Macho", "Hembra");
+        this.sexCombo = combo(SEX_UNIDENTIFIED, SEX_MALE, SEX_FEMALE);
         this.statusSelector = new BirdStatusSelector();
         this.conditionCombo = combo("Buen estado", "Regular", "Delicado", "Muerto");
         this.dateSelector = new DateSelector(LocalDate.now());
@@ -285,6 +291,7 @@ public class CapturePanel extends JPanel {
         editingEventId = null;
         preservedRingerInitials = null;
         preservedCaptureType = null;
+        preservedUnidentifiedSexCode = null;
         originalCaptureMethodId = null;
         captureMethodCombo.removeAllItems();
         captureMethodCombo.addItem(null);
@@ -298,7 +305,7 @@ public class CapturePanel extends JPanel {
         dateSelector.setDate(LocalDate.now());
         timeSelector.setTime(LocalTime.now());
         locationTextField.setText("");
-        resetCombo(sexCombo, "Sin indicar", "Macho", "Hembra");
+        sexCombo.setSelectedIndex(0);
         statusSelector.setCodes(List.of("B0"));
         resetCombo(conditionCombo, "Buen estado", "Regular", "Delicado", "Muerto");
         ageEuringCodeField.setText("");
@@ -392,7 +399,13 @@ public class CapturePanel extends JPanel {
         dateSelector.setDate(parseDate(detail.eventDate()));
         timeSelector.setTime(parseTime(detail.eventTime()));
         locationTextField.setText(text(detail.locationText()));
-        selectCode(sexCombo, detail.sexCode());
+        String sex = switch (text(detail.sexCode()).strip().toUpperCase(Locale.ROOT)) {
+            case "M", "MACHO" -> SEX_MALE;
+            case "F", "HEMBRA" -> SEX_FEMALE;
+            default -> SEX_UNIDENTIFIED;
+        };
+        preservedUnidentifiedSexCode = SEX_UNIDENTIFIED.equals(sex) ? detail.sexCode() : null;
+        sexCombo.setSelectedItem(sex);
         statusSelector.setEncodedValue(detail.status());
         selectCode(conditionCombo, detail.birdCondition());
         ageEuringCodeField.setText(text(detail.ageEuringCode()));
@@ -579,13 +592,17 @@ public class CapturePanel extends JPanel {
     }
 
     private void addField(JPanel grid, int position, String label, Component field) {
-        JPanel item = new JPanel(new BorderLayout(0, 6));
+        JPanel item = new JPanel(new BorderLayout(0, 6)) {
+            @Override
+            public Dimension getMinimumSize() {
+                return new Dimension(0, super.getMinimumSize().height);
+            }
+        };
         item.setOpaque(false);
         JLabel caption = UiKit.muted(label);
         if (field instanceof TemperatureInput temperature) caption.setLabelFor(temperature.field());
         item.add(caption, BorderLayout.NORTH);
         item.add(field, BorderLayout.CENTER);
-        item.setMinimumSize(new Dimension(0, item.getMinimumSize().height));
 
         int column = position % 2;
         int row = position / 2;
@@ -947,6 +964,7 @@ public class CapturePanel extends JPanel {
             return;
         }
 
+        statusSelector.closeChooser();
         saving = true;
         ringLookupTimer.stop();
         changes.suspendEditing();
@@ -1035,7 +1053,7 @@ public class CapturePanel extends JPanel {
                 timeSelector.getIsoTime(),
                 selectedPlaceId(),
                 locationTextField.getText().trim(),
-                sexCode((String) sexCombo.getSelectedItem()),
+                selectedSexCode(),
                 ageEuringCodeField.getText().trim(),
                 parseOptionalInteger(numberFields.get("fat").getText()),
                 parseOptionalInteger(numberFields.get("muscle").getText()),
@@ -1076,12 +1094,11 @@ public class CapturePanel extends JPanel {
         return place == null ? null : place.id();
     }
 
-    private static String sexCode(String value) {
-        return switch (UiKit.display(value)) {
-            case "Macho" -> "M";
-            case "Hembra" -> "F";
-            case "Sin indicar", "—" -> null;
-            default -> UiKit.display(value).toUpperCase(Locale.ROOT);
+    private String selectedSexCode() {
+        return switch (text((String) sexCombo.getSelectedItem())) {
+            case SEX_MALE -> "M";
+            case SEX_FEMALE -> "F";
+            default -> preservedUnidentifiedSexCode;
         };
     }
 

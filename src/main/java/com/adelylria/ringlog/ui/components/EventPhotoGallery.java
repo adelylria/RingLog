@@ -18,8 +18,10 @@ import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.function.IntConsumer;
@@ -36,7 +38,7 @@ import javax.swing.SwingWorker;
 import com.adelylria.ringlog.media.PhotoImages;
 import com.adelylria.ringlog.ui.theme.UiKit;
 
-/** Compact, asynchronous, read-only gallery with an optional external add-photo action. */
+/** Compact gallery of photos and PDF attachments, with an optional add action. */
 public final class EventPhotoGallery extends JPanel {
     private final List<String> photos;
     private final PhotoCanvas canvas = new PhotoCanvas();
@@ -50,11 +52,16 @@ public final class EventPhotoGallery extends JPanel {
     private final boolean expanded;
     private final IntConsumer onOpen;
     private SwingWorker<PhotoImages.Preview, Void> loader;
+    private PdfAttachmentViewer pdfViewer;
     private int selected;
     private long generation;
 
     public EventPhotoGallery(List<String> photos, Runnable onAdd) {
         this(photos, onAdd, null);
+    }
+
+    EventPhotoGallery(List<String> photos, Runnable onAdd, int initialIndex) {
+        this(photos, onAdd, null, false, initialIndex);
     }
 
     public EventPhotoGallery(List<String> photos, Runnable onAdd, IntConsumer onOpen) {
@@ -76,10 +83,10 @@ public final class EventPhotoGallery extends JPanel {
         counter.setName("photoCounter");
         previous.setName("previousEventPhoto");
         next.setName("nextEventPhoto");
-        previous.setToolTipText("Foto anterior");
-        next.setToolTipText("Foto siguiente");
-        previous.getAccessibleContext().setAccessibleName("Foto anterior");
-        next.getAccessibleContext().setAccessibleName("Foto siguiente");
+        previous.setToolTipText("Adjunto anterior");
+        next.setToolTipText("Adjunto siguiente");
+        previous.getAccessibleContext().setAccessibleName("Adjunto anterior");
+        next.getAccessibleContext().setAccessibleName("Adjunto siguiente");
         previous.addActionListener(event -> select(selected - 1));
         next.addActionListener(event -> select(selected + 1));
         canvas.add(previous);
@@ -104,8 +111,8 @@ public final class EventPhotoGallery extends JPanel {
             add.setPreferredSize(new Dimension(34, 34));
             add.setFocusPainted(true);
             add.setName("addEventPhoto");
-            add.getAccessibleContext().setAccessibleName("Añadir foto");
-            add.setToolTipText("Añadir una imagen JPG o PNG a este registro");
+            add.getAccessibleContext().setAccessibleName("Añadir foto o PDF");
+            add.setToolTipText("Añadir una foto JPG, PNG o un documento PDF");
             add.addActionListener(event -> onAdd.run());
             canvas.add(add);
         } else {
@@ -129,14 +136,21 @@ public final class EventPhotoGallery extends JPanel {
 
     public int selectedIndex() { return selected; }
 
+    static boolean isPdf(String file) {
+        return file.toLowerCase(Locale.ROOT).endsWith(".pdf");
+    }
+
     public void showPhoto(int index) {
         if (index != selected) select(index);
     }
 
-    public void focusImage() { canvas.requestFocusInWindow(); }
+    public void focusImage() {
+        if (pdfViewer != null) pdfViewer.focusPage();
+        else canvas.requestFocusInWindow();
+    }
 
     private void openPhoto() {
-        if (onOpen != null && canvas.image != null) onOpen.accept(selected);
+        if (onOpen != null && (canvas.image != null || canvas.document)) onOpen.accept(selected);
     }
 
     public void setMutationActionsEnabled(boolean enabled) {
@@ -155,8 +169,8 @@ public final class EventPhotoGallery extends JPanel {
         remove.putClientProperty("JButton.minimumWidth", 0);
         remove.setPreferredSize(new Dimension(34, 34));
         remove.setName("removeEventPhoto");
-        remove.setToolTipText("Eliminar esta foto del registro");
-        remove.getAccessibleContext().setAccessibleName("Eliminar esta foto del registro");
+        remove.setToolTipText("Eliminar este adjunto del registro");
+        remove.getAccessibleContext().setAccessibleName("Eliminar este adjunto del registro");
         remove.addActionListener(event -> onRemove.run());
         remove.setVisible(!photos.isEmpty());
         canvas.add(remove);
@@ -171,31 +185,57 @@ public final class EventPhotoGallery extends JPanel {
         revalidate();
     }
 
-    public void showLastPhoto() {
-        select(photos.size() - 1);
-    }
-
     public void dispose() {
         generation++;
+        clearPreview();
+    }
+
+    private void clearPreview() {
         if (loader != null) loader.cancel(true);
+        loader = null;
+        if (pdfViewer != null) {
+            pdfViewer.dispose();
+            canvas.remove(pdfViewer);
+            pdfViewer = null;
+        }
+        canvas.document = false;
+        if (canvas.image != null) canvas.image.flush();
+        canvas.image = null;
     }
 
     private void select(int index) {
-        if (loader != null) loader.cancel(true);
         long request = ++generation;
+        clearPreview();
         selected = Math.max(0, Math.min(index, photos.size() - 1));
         previous.setVisible(photos.size() > 1);
         next.setVisible(photos.size() > 1);
         previous.setEnabled(selected > 0);
         next.setEnabled(selected < photos.size() - 1);
         counter.setVisible(photos.size() > 1);
-        counter.setText(photos.isEmpty() ? "Sin fotografías" : (selected + 1) + " / " + photos.size());
-        counter.getAccessibleContext().setAccessibleName("Fotografía " + (selected + 1) + " de " + photos.size());
+        counter.setText(photos.isEmpty() ? "Sin fotos ni PDF" : (selected + 1) + " / " + photos.size());
+        counter.getAccessibleContext().setAccessibleName("Adjunto " + (selected + 1) + " de " + photos.size());
         canvas.revalidate();
-        canvas.image = null;
-        canvas.setState(photos.isEmpty() ? "empty" : "loading");
-        if (photos.isEmpty()) return;
+        if (photos.isEmpty()) {
+            canvas.setState("empty");
+            return;
+        }
         String file = photos.get(selected);
+        if (isPdf(file)) {
+            canvas.document = true;
+            if (expanded) {
+                try {
+                    pdfViewer = new PdfAttachmentViewer(Path.of(file));
+                } catch (InvalidPathException invalid) {
+                    canvas.setState("missingDocument");
+                    return;
+                }
+                canvas.add(pdfViewer);
+                canvas.revalidate();
+            }
+            canvas.setState("document");
+            return;
+        }
+        canvas.setState("loading");
         loader = new SwingWorker<>() {
             @Override
             protected PhotoImages.Preview doInBackground() throws Exception {
@@ -205,6 +245,7 @@ public final class EventPhotoGallery extends JPanel {
             @Override
             protected void done() {
                 if (request != generation) return;
+                loader = null;
                 try {
                     canvas.image = get().image();
                     canvas.setState("loaded");
@@ -275,6 +316,7 @@ public final class EventPhotoGallery extends JPanel {
 
     private final class PhotoCanvas extends JPanel {
         private BufferedImage image;
+        private boolean document;
         private String message;
 
         private PhotoCanvas() {
@@ -298,22 +340,30 @@ public final class EventPhotoGallery extends JPanel {
                     badge.width, badge.height);
             if (add != null) add.setBounds(getWidth() - 44, 10, 34, 34);
             if (remove != null) remove.setBounds(getWidth() - (add == null ? 44 : 84), 10, 34, 34);
+            if (pdfViewer != null) {
+                int sides = previous.isVisible() ? 52 : 0;
+                int bottom = counter.isVisible() ? badge.height + 16 : 0;
+                pdfViewer.setBounds(sides, 0, Math.max(0, getWidth() - 2 * sides), Math.max(0, getHeight() - bottom));
+            }
         }
 
         private void setState(String state) {
             putClientProperty("photoState", state);
             message = switch (state) {
-                case "empty" -> "Sin fotografías";
+                case "empty" -> "Sin fotos ni PDF";
                 case "loading" -> "Cargando fotografía…";
                 case "missing" -> "Fotografía no disponible";
+                case "missingDocument" -> "PDF no disponible";
+                case "document" -> expanded ? null : "Documento PDF";
                 default -> null;
             };
-            boolean clickable = "loaded".equals(state) && onOpen != null;
+            boolean clickable = ("loaded".equals(state) || document) && onOpen != null;
             setCursor(Cursor.getPredefinedCursor(clickable ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
-            setToolTipText(clickable ? "Ampliar fotografía" : null);
+            String openLabel = document ? "Abrir documento PDF" : "Ampliar fotografía";
+            setToolTipText(clickable ? openLabel : null);
             setFocusable(clickable || expanded);
-            getAccessibleContext().setAccessibleName(message == null
-                    ? (clickable ? "Ampliar fotografía" : "Fotografía del ave") : message);
+            getAccessibleContext().setAccessibleName(clickable ? openLabel
+                    : message == null ? (document ? "Documento PDF" : "Fotografía del ave") : message);
             repaint();
         }
 
@@ -346,8 +396,12 @@ public final class EventPhotoGallery extends JPanel {
                     int x = (getWidth() - 40) / 2;
                     int y = getHeight() / 2 - 35;
                     g.drawRoundRect(x, y, 40, 28, 6, 6);
-                    g.drawOval(x + 13, y + 6, 14, 14);
                     var metrics = g.getFontMetrics();
+                    if (document) {
+                        g.drawString("PDF", x + (40 - metrics.stringWidth("PDF")) / 2, y + 19);
+                    } else {
+                        g.drawOval(x + 13, y + 6, 14, 14);
+                    }
                     g.drawString(message, Math.max(6, (getWidth() - metrics.stringWidth(message)) / 2), y + 53);
                 }
                 if (isFocusOwner()) {

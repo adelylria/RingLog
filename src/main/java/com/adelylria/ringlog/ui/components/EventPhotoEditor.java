@@ -42,7 +42,7 @@ public final class EventPhotoEditor extends JPanel {
         setOpaque(false);
         setPreferredSize(new Dimension(300, 260));
         setMinimumSize(new Dimension(240, 210));
-        add(UiKit.muted("Fotos de este registro"), BorderLayout.NORTH);
+        add(UiKit.muted("Fotos y PDF"), BorderLayout.NORTH);
         preview.setOpaque(false);
         add(preview, BorderLayout.CENTER);
         JPanel footer = new JPanel(new BorderLayout(6, 0));
@@ -56,7 +56,7 @@ public final class EventPhotoEditor extends JPanel {
         discard.setBorderPainted(false);
         discard.setContentAreaFilled(false);
         discard.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        discard.setToolTipText("Deshacer todos los cambios de fotos sin guardar");
+        discard.setToolTipText("Deshacer los cambios de fotos y PDF sin guardar");
         discard.addActionListener(event -> discardPending());
         footer.add(pendingLabel, BorderLayout.CENTER);
         footer.add(discard, BorderLayout.EAST);
@@ -86,13 +86,15 @@ public final class EventPhotoEditor extends JPanel {
         int index = gallery.selectedIndex();
         if (saved.isEmpty() && pending.isEmpty()) return;
         boolean alreadySaved = index < saved.size();
-        String message = "¿Eliminar la foto " + (index + 1) + " de este registro?\n\n"
+        String path = alreadySaved ? saved.get(index) : pending.get(index - saved.size()).toString();
+        String item = EventPhotoGallery.isPdf(path) ? "el PDF " : "la foto ";
+        String message = "¿Eliminar " + item + (index + 1) + " de este registro?\n\n"
                 + (alreadySaved
                         ? "Se eliminará al pulsar «Guardar cambios».\nPuedes deshacerlo o cancelar la edición antes de guardar."
-                        : "Se quitará de las fotos nuevas pendientes de guardar.")
+                        : "Se quitará de los adjuntos pendientes de guardar.")
                 + "\nEl archivo original que seleccionaste no se modifica.";
         JOptionPane pane = new JOptionPane(message, JOptionPane.WARNING_MESSAGE,
-                JOptionPane.OK_CANCEL_OPTION, null, new Object[]{"Cancelar", "Eliminar foto"}, "Cancelar");
+                JOptionPane.OK_CANCEL_OPTION, null, new Object[]{"Cancelar", "Eliminar"}, "Cancelar");
         if (!confirmation.test(pane) || !actionsEnabled) return;
         if (alreadySaved) removed.add(saved.get(index));
         else pending.remove(index - saved.size());
@@ -101,10 +103,10 @@ public final class EventPhotoEditor extends JPanel {
     }
 
     private boolean showConfirmation(JOptionPane pane) {
-        var dialog = pane.createDialog(this, "Eliminar foto");
+        var dialog = pane.createDialog(this, "Eliminar adjunto");
         try { dialog.setVisible(true); }
         finally { dialog.dispose(); }
-        return "Eliminar foto".equals(pane.getValue());
+        return "Eliminar".equals(pane.getValue());
     }
 
     private List<String> visibleSaved() {
@@ -131,8 +133,8 @@ public final class EventPhotoEditor extends JPanel {
     private void choosePhotos() {
         if (!actionsEnabled) return;
         JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Añadir fotos al registro");
-        chooser.setFileFilter(new FileNameExtensionFilter("Fotografías JPG y PNG", "jpg", "jpeg", "png"));
+        chooser.setDialogTitle("Añadir fotos o PDF al registro");
+        chooser.setFileFilter(new FileNameExtensionFilter("Fotos JPG, PNG y documentos PDF", "jpg", "jpeg", "png", "pdf"));
         chooser.setAcceptAllFileFilterUsed(false);
         chooser.setMultiSelectionEnabled(true);
         if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
@@ -144,16 +146,15 @@ public final class EventPhotoEditor extends JPanel {
         if (gallery != null) gallery.dispose();
         List<String> photos = visibleSaved();
         photos.addAll(pending.stream().map(Path::toString).toList());
-        gallery = new EventPhotoGallery(photos, this::choosePhotos);
+        gallery = new EventPhotoGallery(photos, this::choosePhotos, showLast ? photos.size() - 1 : 0);
         gallery.setRemoveAction(this::removeSelected);
         gallery.setMutationActionsEnabled(actionsEnabled);
-        if (showLast) gallery.showLastPhoto();
         preview.removeAll();
         preview.add(gallery);
         boolean changed = !pending.isEmpty() || !removed.isEmpty();
-        String summary = pending.isEmpty() ? "" : pending.size() + (pending.size() == 1 ? " nueva" : " nuevas");
+        String summary = pending.isEmpty() ? "" : pending.size() + (pending.size() == 1 ? " añadido" : " añadidos");
         if (!removed.isEmpty()) summary += (summary.isEmpty() ? "" : ", ") + removed.size() + " por borrar";
-        pendingLabel.setText(changed ? summary + " · Sin guardar" : "JPG o PNG");
+        pendingLabel.setText(changed ? summary + " · Sin guardar" : "JPG, PNG o PDF");
         pendingLabel.setToolTipText(pendingLabel.getText());
         discard.setVisible(changed);
         discard.setEnabled(actionsEnabled);

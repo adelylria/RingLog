@@ -25,6 +25,9 @@ import com.adelylria.ringlog.ui.components.EventPhotoEditor;
 import com.adelylria.ringlog.ui.components.EventPhotoGallery;
 import com.adelylria.ringlog.ui.panels.CaptureDetailPanel;
 import com.adelylria.ringlog.ui.panels.CapturePanel;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 
 public final class EventPhotoEditingTest {
     public static void main(String[] args) throws Exception {
@@ -41,6 +44,11 @@ public final class EventPhotoEditingTest {
             var before = events.findDetail(1).orElseThrow();
             Path image = root.resolve("new.png");
             ImageIO.write(new BufferedImage(200, 200, BufferedImage.TYPE_INT_RGB), "png", image.toFile());
+            Path pdf = root.resolve("ficha.PDF");
+            try (PDDocument document = new PDDocument()) {
+                document.addPage(new PDPage(new PDRectangle(840, 590)));
+                document.save(pdf.toFile());
+            }
             Path invalid = root.resolve("invalid.png");
             Files.writeString(invalid, "invalid fixture");
             AtomicLong saved = new AtomicLong(-1);
@@ -86,15 +94,22 @@ public final class EventPhotoEditingTest {
             SwingUtilities.invokeAndWait(() -> {
                 require(editor.pendingPhotos().size() == 2, "Failed saves must preserve selections for correction");
                 find(editor, "discardPendingPhotos", JButton.class).doClick();
-                editor.addSelection(List.of(image));
+                editor.addSelection(List.of(image, pdf));
+                require(find(editor, "eventPhotoGallery", EventPhotoGallery.class).selectedIndex() == 1
+                                && "document".equals(find(editor, "eventPhotoPreview", javax.swing.JPanel.class)
+                                        .getClientProperty("photoState")),
+                        "A pending PDF should be identified in the gallery before it is saved");
                 find(form, "saveEventButton", JButton.class).doClick();
             });
             await(() -> saved.get() == 1, "Saving should return to the selected record");
             var after = events.findDetail(1).orElseThrow();
-            require(after.photoPaths().size() == 1 && "Notas con fotos".equals(after.observations()),
-                    "Fields and new photos must be persisted by the same Save action");
-            require(Files.mismatch(image, Path.of(after.photoPaths().get(0))) == -1,
-                    "The saved photo must be an unmodified managed copy");
+            require(after.photoPaths().size() == 2 && "Notas con fotos".equals(after.observations()),
+                    "The same Save action must persist fields, photos and PDFs");
+            String savedImage = after.photoPaths().get(0);
+            String savedPdf = after.photoPaths().get(1);
+            require(Files.mismatch(image, Path.of(savedImage)) == -1
+                            && Files.mismatch(pdf, Path.of(savedPdf)) == -1,
+                    "Both attachments must be stored without changing their bytes");
             SwingUtilities.invokeAndWait(() -> {
                 form.edit(after);
                 editor.addSelection(List.of(invalid));
@@ -107,8 +122,8 @@ public final class EventPhotoEditingTest {
                 form.prepareNew();
                 require(editor.pendingPhotos().isEmpty(), "Draft photos must not leak into another record");
             });
-            require(events.findDetail(1).orElseThrow().equals(after) && photoFiles(paths) == 1,
-                    "Cancelling another edit must retain every saved photo and field");
+            require(events.findDetail(1).orElseThrow().equals(after) && photoFiles(paths) == 2,
+                    "Cancelling another edit must retain every attachment and field");
 
             CaptureDetailPanel[] details = new CaptureDetailPanel[1];
             SwingUtilities.invokeAndWait(() -> {
@@ -126,23 +141,27 @@ public final class EventPhotoEditingTest {
 
             SwingUtilities.invokeAndWait(() -> {
                 form.edit(after);
+                find(editor, "eventPhotoGallery", EventPhotoGallery.class).showPhoto(1);
                 find(editor, "removeEventPhoto", JButton.class).doClick();
-                require(editor.removedPhotos().equals(after.photoPaths()), "Confirmation must stage only the selected photo");
+                require(editor.removedPhotos().equals(List.of(savedPdf)), "Removal must stage only the selected PDF");
                 find(form, "cancelEventEdit", JButton.class).doClick();
                 require(editor.removedPhotos().isEmpty(), "Cancel must undo removal");
             });
-            require(events.findDetail(1).orElseThrow().equals(after) && photoFiles(paths) == 1,
+            require(events.findDetail(1).orElseThrow().equals(after) && photoFiles(paths) == 2,
                     "Cancelling deletion must not touch the DB or media");
             SwingUtilities.invokeAndWait(() -> {
                 saved.set(-1);
                 form.edit(after);
+                find(editor, "eventPhotoGallery", EventPhotoGallery.class).showPhoto(1);
                 find(editor, "removeEventPhoto", JButton.class).doClick();
                 find(form, "saveEventButton", JButton.class).doClick();
             });
             await(() -> saved.get() == 1, "Deletion-only form saves must complete");
-            require(events.findDetail(1).orElseThrow().photoPaths().isEmpty() && photoFiles(paths) == 0,
-                    "Save must remove both the association and its unshared managed file");
-            require(Files.isRegularFile(image), "Deleting an app photo must never remove the user's original");
+            require(events.findDetail(1).orElseThrow().photoPaths().equals(List.of(savedImage))
+                            && photoFiles(paths) == 1,
+                    "Saving a PDF deletion must remove its association and leave the photo");
+            require(Files.isRegularFile(pdf) && Files.isRegularFile(image),
+                    "Removing an attachment must never delete the user's original");
         } finally {
             try (var files = Files.walk(root)) {
                 for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(file);

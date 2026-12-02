@@ -3,13 +3,13 @@ package com.adelylria.ringlog.ui.components;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
-import java.awt.FlowLayout;
-import java.awt.GraphicsConfiguration;
+import java.awt.Font;
 import java.awt.Insets;
+import java.awt.Point;
 import java.awt.Rectangle;
-import java.awt.Toolkit;
-import java.awt.Window;
 import java.awt.event.ActionEvent;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.text.Normalizer;
@@ -20,6 +20,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.IntSupplier;
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -27,27 +28,30 @@ import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComponent;
-import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.JViewport;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.text.View;
 import com.adelylria.ringlog.model.BirdStatusCatalog;
 import com.adelylria.ringlog.model.BirdStatuses;
+import com.adelylria.ringlog.ui.theme.RoundedBorder;
 import com.adelylria.ringlog.ui.theme.UiKit;
 
-/** Multiple official states, with a separate modal draft that is committed only by Aplicar. EDT only. */
+/** Edits the record's state selection in place. EDT only. */
 public final class BirdStatusSelector extends JPanel {
+    private static final int INITIAL_WIDTH = 430;
     private final JButton choose = UiKit.secondaryButton("Elegir estados");
     private final JLabel count = UiKit.muted("");
-    private final JTextArea summary = new ReadableText("");
-    private final JScrollPane selectedScroll = new JScrollPane(summary);
+    private final JTextArea summary = new ReadableText("", this::availableWidth);
     private List<String> codes = List.of();
+    private Chooser chooser;
 
     public BirdStatusSelector() {
         super(new BorderLayout(0, 6));
@@ -55,9 +59,10 @@ public final class BirdStatusSelector extends JPanel {
         setName("birdStatusField");
         getAccessibleContext().setAccessibleName("Estados del ave");
         choose.setName("chooseBirdStatuses");
+        choose.setMargin(new Insets(4, 10, 4, 10));
         choose.getAccessibleContext().setAccessibleDescription(
                 "Seleccionar uno o varios estados del ave.");
-        choose.addActionListener(event -> openChooser());
+        choose.addActionListener(event -> toggleChooser());
         count.setName("birdStatusSelectionCount");
         JPanel header = new JPanel(new BorderLayout(8, 0));
         header.setOpaque(false);
@@ -65,23 +70,44 @@ public final class BirdStatusSelector extends JPanel {
         header.add(choose, BorderLayout.EAST);
         add(header, BorderLayout.NORTH);
         summary.setName("birdStatusSelectionSummary");
+        summary.setBorder(new RoundedBorder(null, 14, 1, new Insets(7, 10, 7, 10)));
         summary.getAccessibleContext().setAccessibleName("Códigos y descripciones de los estados seleccionados");
-        selectedScroll.setName("birdStatusSelectedScroll");
-        selectedScroll.setBorder(null);
-        selectedScroll.setOpaque(false);
-        selectedScroll.getViewport().setOpaque(false);
-        selectedScroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        selectedScroll.getVerticalScrollBar().setUnitIncrement(18);
-        add(selectedScroll, BorderLayout.CENTER);
+        add(summary, BorderLayout.CENTER);
         updateSummary();
     }
 
+    @Override
+    public void setBounds(int x, int y, int width, int height) {
+        boolean widthChanged = width != getWidth();
+        super.setBounds(x, y, width, height);
+        if (widthChanged) revalidate();
+    }
+
     public List<String> getCodes() { return codes; }
-    public String encodedValue() { return BirdStatuses.encode(codes); }
-    public void setEncodedValue(String value) { updateCodes(BirdStatuses.decode(value)); }
+
+    public String encodedValue() {
+        return BirdStatuses.encode(codes);
+    }
+
+    public void setEncodedValue(String value) {
+        closeChooser();
+        updateCodes(BirdStatuses.decode(value));
+    }
 
     public void setCodes(Collection<String> values) {
-        updateCodes(BirdStatuses.decode(BirdStatuses.encode(values)));
+        setEncodedValue(BirdStatuses.encode(values));
+    }
+
+    public void closeChooser() {
+        if (chooser == null) return;
+        remove(chooser.panel());
+        chooser = null;
+        choose.setText("Elegir estados");
+        updateSummary();
+    }
+
+    private int availableWidth() {
+        return getWidth() > 0 ? getWidth() : INITIAL_WIDTH;
     }
 
     private void updateCodes(List<String> normalized) {
@@ -92,11 +118,12 @@ public final class BirdStatusSelector extends JPanel {
 
     private void updateSummary() {
         count.setText(codes.isEmpty() ? "Sin indicar" : codes.size() == 1
-                ? "1 estado seleccionado" : codes.size() + " estados seleccionados");
-        summary.setText(String.join("\n", codes.stream().map(BirdStatusSelector::description).toList()));
-        selectedScroll.setVisible(!codes.isEmpty());
-        summary.setCaretPosition(0);
-        selectedScroll.setPreferredSize(new Dimension(0, Math.min(158, Math.max(44, codes.size() * 36))));
+                ? "1 seleccionado" : codes.size() + " seleccionados");
+        summary.setVisible(chooser == null && !codes.isEmpty());
+        if (chooser == null) {
+            summary.setText(String.join("\n", codes.stream().map(BirdStatusSelector::description).toList()));
+            summary.setCaretPosition(0);
+        }
         revalidate();
         repaint();
     }
@@ -106,64 +133,102 @@ public final class BirdStatusSelector extends JPanel {
                 .orElse(code + " · Valor histórico conservado (fuera del catálogo)");
     }
 
-    private void openChooser() {
-        if (!choose.isEnabled()) return;
-        Window owner = SwingUtilities.getWindowAncestor(this);
-        JDialog dialog = new JDialog(owner, "Estados del ave", JDialog.ModalityType.APPLICATION_MODAL);
-        dialog.setName("birdStatusDialog");
-        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
-        JPanel page = new JPanel(new BorderLayout(0, 12));
-        page.setBorder(BorderFactory.createEmptyBorder(16, 18, 16, 18));
+    private void toggleChooser() {
+        if (chooser != null) {
+            closeChooser();
+            return;
+        }
+        Chooser opened = createChooser();
+        chooser = opened;
+        add(opened.panel(), BorderLayout.SOUTH);
+        choose.setText("Cerrar opciones");
+        updateSummary();
+        SwingUtilities.invokeLater(() -> {
+            if (chooser != opened || !isShowing()) return;
+            JViewport viewport = (JViewport) SwingUtilities.getAncestorOfClass(JViewport.class, this);
+            if (viewport != null && getParent() instanceof JComponent field) {
+                int visibleHeight = Math.min(field.getHeight(), viewport.getExtentSize().height);
+                field.scrollRectToVisible(new Rectangle(0, 0, field.getWidth(), visibleHeight));
+            }
+            opened.search().requestFocusInWindow();
+        });
+    }
+
+    private Chooser createChooser() {
+        JPanel page = new JPanel(new BorderLayout(0, 8));
+        page.setName("birdStatusChooser");
+        page.setOpaque(false);
+        page.setBorder(new RoundedBorder(null, 14, 1, new Insets(8, 10, 8, 10)));
+        FormChanges.excludeFromSnapshot(page);
         JTextField search = new JTextField();
         search.setName("birdStatusSearch");
+        search.putClientProperty("JTextField.placeholderText", "Buscar por código o descripción");
         search.getAccessibleContext().setAccessibleName("Buscar por código, categoría o descripción");
-        JLabel searchLabel = UiKit.muted("Buscar por código o descripción");
-        searchLabel.setLabelFor(search);
+
+        JCheckBox selectedOnly = new JCheckBox("Solo marcados");
+        selectedOnly.setName("birdStatusSelectedOnly");
+        selectedOnly.getAccessibleContext().setAccessibleName("Mostrar solo los estados marcados");
+        selectedOnly.setOpaque(false);
+        JButton clear = UiKit.secondaryButton("Quitar todos");
+        clear.setName("clearBirdStatuses");
+        clear.setMargin(new Insets(3, 8, 3, 8));
+        clear.setEnabled(!codes.isEmpty());
+        JPanel tools = new WrappingPanel(6, 4);
+        tools.add(selectedOnly);
+        tools.add(clear);
+        JTextArea hint = new ReadableText("La selección se guarda con la ficha.",
+                () -> availableWidth() - page.getInsets().left - page.getInsets().right);
+        hint.setName("birdStatusSaveHint");
+        hint.setFocusable(false);
+        hint.setForeground(UiKit.mutedColor());
         JPanel heading = new JPanel(new BorderLayout(0, 6));
         heading.setOpaque(false);
-        heading.add(searchLabel, BorderLayout.NORTH);
-        heading.add(search, BorderLayout.CENTER);
+        heading.add(search, BorderLayout.NORTH);
+        heading.add(tools, BorderLayout.CENTER);
+        heading.add(hint, BorderLayout.SOUTH);
         page.add(heading, BorderLayout.NORTH);
 
-        LinkedHashSet<String> draft = new LinkedHashSet<>(codes);
         Map<String, List<String>> grouped = new LinkedHashMap<>();
         BirdStatusCatalog.entries().forEach(entry -> grouped.computeIfAbsent(entry.category(), ignored -> new ArrayList<>()).add(entry.code()));
         for (String code : codes) if (BirdStatusCatalog.find(code).isEmpty()) {
             grouped.computeIfAbsent("Valores históricos", ignored -> new ArrayList<>()).add(code);
         }
-        JPanel choices = new JPanel();
-        choices.setOpaque(false);
-        choices.setLayout(new BoxLayout(choices, BoxLayout.Y_AXIS));
-        Map<String, JCheckBox> checkboxes = new LinkedHashMap<>();
+        JPanel choices = UiKit.verticalScrollPanel();
+        JScrollPane scroll = new JScrollPane(choices);
+        scroll.setName("birdStatusOptionsScroll");
+        scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        scroll.getVerticalScrollBar().setUnitIncrement(24);
+        scroll.setMinimumSize(new Dimension(0, 184));
+        scroll.setPreferredSize(new Dimension(0, 184));
+        IntSupplier optionsWidth = () -> {
+            int width = scroll.getViewport().getWidth();
+            if (width > 0) return width;
+            Insets pageInsets = page.getInsets();
+            return availableWidth() - pageInsets.left - pageInsets.right - 20;
+        };
         List<OptionGroup> groups = new ArrayList<>();
-        JLabel dialogCount = UiKit.muted("");
-        dialogCount.setName("birdStatusDialogCount");
-        Runnable updateCount = () -> dialogCount.setText(draft.isEmpty() ? "Sin indicar"
-                : draft.size() == 1 ? "1 estado seleccionado" : draft.size() + " estados seleccionados");
         grouped.forEach((category, values) -> {
             JPanel group = new JPanel();
             group.setOpaque(false);
             group.setLayout(new BoxLayout(group, BoxLayout.Y_AXIS));
-            group.setBorder(BorderFactory.createEmptyBorder(0, 0, 12, 0));
-            JLabel title = UiKit.valueLabel(category);
-            title.setAlignmentX(Component.LEFT_ALIGNMENT);
+            group.setBorder(BorderFactory.createEmptyBorder(0, 0, 6, 0));
+            JTextArea title = new ReadableText(category, optionsWidth);
+            title.setFont(title.getFont().deriveFont(Font.BOLD));
+            title.setFocusable(false);
             group.add(title);
-            group.add(Box.createVerticalStrut(5));
+            group.add(Box.createVerticalStrut(2));
             List<OptionRow> rows = new ArrayList<>();
             for (String code : values) {
                 BirdStatusCatalog.Entry entry = BirdStatusCatalog.find(code).orElse(null);
                 String readable = entry == null
                         ? code + "\nValor histórico conservado; puedes desmarcarlo para quitarlo."
                         : entry.description();
-                JCheckBox check = new JCheckBox(entry == null ? "Histórico" : code, draft.contains(code));
+                JCheckBox check = new JCheckBox(entry == null ? "Histórico" : code, codes.contains(code));
                 check.setOpaque(false);
                 check.setName("birdStatusOption-" + code);
                 check.getAccessibleContext().setAccessibleName(description(code));
-                check.addItemListener(event -> {
-                    if (check.isSelected()) draft.add(code); else draft.remove(code);
-                    updateCount.run();
-                });
-                JTextArea text = new ReadableText(readable);
+                JTextArea text = new ReadableText(readable, () -> optionsWidth.getAsInt()
+                        - check.getPreferredSize().width - 8);
                 text.setFocusable(false);
                 text.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
                 text.addMouseListener(new MouseAdapter() {
@@ -176,26 +241,34 @@ public final class BirdStatusSelector extends JPanel {
                 };
                 row.setOpaque(false);
                 row.setAlignmentX(Component.LEFT_ALIGNMENT);
-                row.setBorder(BorderFactory.createEmptyBorder(4, 0, 4, 0));
+                row.setBorder(BorderFactory.createEmptyBorder(2, 0, 2, 0));
                 row.add(check, BorderLayout.WEST);
                 row.add(text, BorderLayout.CENTER);
                 group.add(row);
-                checkboxes.put(code, check);
-                rows.add(new OptionRow(row, searchable(code + " " + category + " " + readable)));
+                rows.add(new OptionRow(code, row, check, searchable(code + " " + category + " " + readable)));
             }
             group.setAlignmentX(Component.LEFT_ALIGNMENT);
             choices.add(group);
             groups.add(new OptionGroup(group, rows));
         });
-        JLabel noMatches = UiKit.muted("No hay estados que coincidan con la búsqueda.");
+        JTextArea noMatches = new ReadableText("No hay estados que coincidan con la búsqueda.", optionsWidth);
         noMatches.setName("birdStatusNoMatches");
+        noMatches.setFocusable(false);
+        noMatches.setForeground(UiKit.mutedColor());
         noMatches.setVisible(false);
-        noMatches.setAlignmentX(Component.LEFT_ALIGNMENT);
         choices.add(noMatches);
-        JScrollPane scroll = new JScrollPane(choices);
-        scroll.setName("birdStatusOptionsScroll");
-        scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        scroll.getVerticalScrollBar().setUnitIncrement(24);
+        scroll.getViewport().addComponentListener(new ComponentAdapter() {
+            private int previousWidth;
+
+            @Override
+            public void componentResized(ComponentEvent event) {
+                int width = event.getComponent().getWidth();
+                if (width == previousWidth) return;
+                previousWidth = width;
+                groups.forEach(group -> group.component().invalidate());
+                choices.revalidate();
+            }
+        });
         page.add(scroll, BorderLayout.CENTER);
         Runnable filter = () -> {
             String query = searchable(search.getText().trim());
@@ -203,94 +276,110 @@ public final class BirdStatusSelector extends JPanel {
             for (OptionGroup group : groups) {
                 boolean any = false;
                 for (OptionRow row : group.rows()) {
-                    boolean visible = row.searchText().contains(query);
+                    boolean visible = row.searchText().contains(query)
+                            && (!selectedOnly.isSelected() || row.check().isSelected());
                     row.component().setVisible(visible);
                     any |= visible;
                 }
                 group.component().setVisible(any);
                 anyMatch |= any;
             }
+            if (!anyMatch) {
+                noMatches.setText(selectedOnly.isSelected() && query.isEmpty()
+                        ? "Todavía no hay estados seleccionados."
+                        : "No hay estados que coincidan con la búsqueda.");
+            }
             noMatches.setVisible(!anyMatch);
             choices.revalidate();
             choices.repaint();
-            scroll.getViewport().setViewPosition(new java.awt.Point(0, 0));
+        };
+        Runnable searchChanged = () -> {
+            filter.run();
+            scroll.getViewport().setViewPosition(new Point());
         };
         search.getDocument().addDocumentListener(new DocumentListener() {
-            public void insertUpdate(DocumentEvent event) { filter.run(); }
-            public void removeUpdate(DocumentEvent event) { filter.run(); }
-            public void changedUpdate(DocumentEvent event) { filter.run(); }
+            public void insertUpdate(DocumentEvent event) { searchChanged.run(); }
+            public void removeUpdate(DocumentEvent event) { searchChanged.run(); }
+            public void changedUpdate(DocumentEvent event) { searchChanged.run(); }
         });
-        JButton clear = UiKit.secondaryButton("Sin indicar");
-        clear.setName("clearBirdStatuses");
-        clear.addActionListener(event -> checkboxes.values().forEach(check -> check.setSelected(false)));
-        JButton cancel = UiKit.secondaryButton("Cancelar");
-        cancel.setName("cancelBirdStatuses");
-        cancel.addActionListener(event -> dialog.dispose());
-        JButton apply = UiKit.primaryButton("Aplicar");
-        apply.setName("applyBirdStatuses");
-        apply.addActionListener(event -> {
-            updateCodes(List.copyOf(draft));
-            dialog.dispose();
+        selectedOnly.addActionListener(event -> searchChanged.run());
+        for (OptionGroup group : groups) {
+            for (OptionRow row : group.rows()) {
+                row.check().addActionListener(event -> {
+                    LinkedHashSet<String> selected = new LinkedHashSet<>(codes);
+                    if (row.check().isSelected()) selected.add(row.code()); else selected.remove(row.code());
+                    updateCodes(List.copyOf(selected));
+                    clear.setEnabled(!codes.isEmpty());
+                    if (selectedOnly.isSelected()) {
+                        if (row.check().isFocusOwner() && !row.check().isSelected()) {
+                            selectedOnly.requestFocusInWindow();
+                        }
+                        filter.run();
+                    }
+                });
+            }
+        }
+        clear.addActionListener(event -> {
+            for (OptionGroup group : groups) {
+                for (OptionRow row : group.rows()) row.check().setSelected(false);
+            }
+            updateCodes(List.of());
+            selectedOnly.requestFocusInWindow();
+            clear.setEnabled(false);
+            filter.run();
         });
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        actions.setOpaque(false);
-        actions.add(cancel);
-        actions.add(apply);
-        JPanel actionRow = new JPanel(new BorderLayout(8, 0));
-        actionRow.setOpaque(false);
-        actionRow.add(clear, BorderLayout.WEST);
-        actionRow.add(actions, BorderLayout.EAST);
-        JPanel footer = new JPanel(new BorderLayout(0, 8));
-        footer.setOpaque(false);
-        footer.add(dialogCount, BorderLayout.NORTH);
-        footer.add(actionRow, BorderLayout.CENTER);
-        page.add(footer, BorderLayout.SOUTH);
-        updateCount.run();
-        dialog.setContentPane(page);
-        dialog.getRootPane().setDefaultButton(apply);
-        dialog.getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
-                .put(KeyStroke.getKeyStroke("ESCAPE"), "cancelBirdStatuses");
-        dialog.getRootPane().getActionMap().put("cancelBirdStatuses", new AbstractAction() {
-            @Override public void actionPerformed(ActionEvent event) { dialog.dispose(); }
+        search.addActionListener(event -> searchChanged.run());
+        page.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
+                .put(KeyStroke.getKeyStroke("ESCAPE"), "closeBirdStatuses");
+        page.getActionMap().put("closeBirdStatuses", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent event) {
+                closeChooser();
+                choose.requestFocusInWindow();
+            }
         });
-        GraphicsConfiguration screen = dialog.getGraphicsConfiguration();
-        Rectangle bounds = screen.getBounds();
-        Insets insets = Toolkit.getDefaultToolkit().getScreenInsets(screen);
-        int width = Math.min(660, bounds.width - insets.left - insets.right);
-        int height = Math.min(620, bounds.height - insets.top - insets.bottom);
-        dialog.setMinimumSize(new Dimension(Math.min(550, width), Math.min(400, height)));
-        dialog.setSize(width, height);
-        dialog.setLocationRelativeTo(owner);
-        SwingUtilities.invokeLater(search::requestFocusInWindow);
-        dialog.setVisible(true);
+        return new Chooser(page, search);
     }
 
     private static String searchable(String value) {
         return Normalizer.normalize(value, Normalizer.Form.NFD).replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
     }
 
-    private record OptionRow(JPanel component, String searchText) { }
+    private record OptionRow(String code, JPanel component, JCheckBox check, String searchText) { }
     private record OptionGroup(JPanel component, List<OptionRow> rows) { }
+    private record Chooser(JPanel panel, JTextField search) { }
 
     private static final class ReadableText extends JTextArea {
-        ReadableText(String text) {
+        private final IntSupplier availableWidth;
+
+        ReadableText(String text, IntSupplier availableWidth) {
             super(text);
+            this.availableWidth = availableWidth;
+            setAlignmentX(Component.LEFT_ALIGNMENT);
             setEditable(false);
             setOpaque(false);
             setLineWrap(true);
             setWrapStyleWord(true);
             setFont(javax.swing.UIManager.getFont("Label.font"));
         }
-        @Override public Dimension getPreferredSize() {
-            int width = getWidth();
-            if (width <= 0 && getParent() != null) {
-                Insets insets = getParent().getInsets();
-                width = getParent().getWidth() - insets.left - insets.right;
-            }
-            if (width <= 0) width = 430;
-            super.setSize(width, Short.MAX_VALUE);
-            return new Dimension(width, super.getPreferredSize().height);
+
+        @Override
+        public Dimension getPreferredSize() {
+            Insets insets = getInsets();
+            int textWidth = Math.max(1, availableWidth.getAsInt() - insets.left - insets.right);
+            View text = getUI().getRootView(this);
+            text.setSize(textWidth, Short.MAX_VALUE);
+            int height = (int) Math.ceil(text.getPreferredSpan(View.Y_AXIS));
+            return new Dimension(0, height + insets.top + insets.bottom);
         }
-        @Override public Dimension getMinimumSize() { return new Dimension(0, getPreferredSize().height); }
+
+        @Override
+        public Dimension getMinimumSize() {
+            return getPreferredSize();
+        }
+
+        @Override
+        public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+        }
     }
 }

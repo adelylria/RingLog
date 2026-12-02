@@ -557,7 +557,7 @@ public final class BirdEventUiTest {
                 "The complete status meaning should remain readable without being cut off");
         require(texts.contains("Notas de campo")
                         && !texts.contains("Archivo y revisión")
-                        && texts.contains("Sin fotografías"),
+                        && texts.contains("Sin fotos ni PDF"),
                 "Notes and the photo gallery must remain visible without a redundant archive/review section");
         require(texts.contains("Edad") && texts.contains("Seguimiento"),
                 "The complete detail should group measurements and follow-up data clearly");

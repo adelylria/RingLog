@@ -44,14 +44,14 @@ public final class EventPhotoGalleryTest {
             EventPhotoGallery[] holder = new EventPhotoGallery[1];
             SwingUtilities.invokeAndWait(() -> {
                 var empty = new EventPhotoGallery(List.of(), addRequests::incrementAndGet);
-                require(find(empty, "photoCounter", JLabel.class).getText().equals("Sin fotografías"),
+                require(find(empty, "photoCounter", JLabel.class).getText().equals("Sin fotos ni PDF"),
                         "An empty record needs an explicit photo state");
                 JButton add = find(empty, "addEventPhoto", JButton.class);
                 require(add.getText().isEmpty() && add.getIcon() != null,
                         "The add action should be a compact icon, not a large text button");
                 require(add.getPreferredSize().width <= 36 && add.getPreferredSize().height <= 36,
                         "The add action should not take another row below the photo");
-                require("Añadir foto".equals(add.getAccessibleContext().getAccessibleName())
+                require("Añadir foto o PDF".equals(add.getAccessibleContext().getAccessibleName())
                                 && add.getToolTipText().contains("Añadir"),
                         "An icon-only action still needs a tooltip and an accessible name");
                 JPanel canvas = find(empty, "eventPhotoPreview", JPanel.class);

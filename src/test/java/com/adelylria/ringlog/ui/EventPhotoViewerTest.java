@@ -23,6 +23,9 @@ import com.adelylria.ringlog.model.view.BirdEventTimelineItem;
 import com.adelylria.ringlog.repository.BirdEventRepository;
 import com.adelylria.ringlog.ui.components.EventPhotoGallery;
 import com.adelylria.ringlog.ui.panels.CaptureDetailPanel;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 
 public final class EventPhotoViewerTest {
     public static void main(String[] args) throws Exception {
@@ -30,15 +33,21 @@ public final class EventPhotoViewerTest {
         try {
             Path first = root.resolve("first.png");
             Path second = root.resolve("second.png");
+            Path pdf = root.resolve("ficha.PDF");
             ImageIO.write(new BufferedImage(300, 200, BufferedImage.TYPE_INT_RGB), "png", first.toFile());
             ImageIO.write(new BufferedImage(200, 300, BufferedImage.TYPE_INT_RGB), "png", second.toFile());
+            try (PDDocument document = new PDDocument()) {
+                document.addPage(new PDPage(new PDRectangle(480, 720)));
+                document.addPage(new PDPage(new PDRectangle(720, 480)));
+                document.save(pdf.toFile());
+            }
             var detail = new BirdEventDetail(
                     1, 7, "TEST-1", "TEST SPECIES", EventType.RINGING,
                     "2026-01-01", "10:30", "Lugar de prueba", null, null, null,
                     "U", "4", null, null, null, null, null, null,
                     null, null, null, null, null, null, null, null,
                     null, null, null, null, null, "Notas", false,
-                    List.of(first.toString(), second.toString()));
+                    List.of(first.toString(), second.toString(), pdf.toString()));
             AtomicInteger reads = new AtomicInteger();
             BirdEventRepository repository = new BirdEventRepository("unused.db") {
                 @Override public Optional<BirdEventDetail> findDetail(long id) {
@@ -104,7 +113,30 @@ public final class EventPhotoViewerTest {
                         "Navigating to another record must discard the old photo viewer");
             });
             await(() -> loaded(panel), "The next record must load normally");
-            SwingUtilities.invokeAndWait(() -> find(panel, "eventPhotoGallery", EventPhotoGallery.class).dispose());
+            SwingUtilities.invokeAndWait(() -> {
+                EventPhotoGallery gallery = find(panel, "eventPhotoGallery", EventPhotoGallery.class);
+                gallery.showPhoto(2);
+                JPanel canvas = find(gallery, "eventPhotoPreview", JPanel.class);
+                require("document".equals(canvas.getClientProperty("photoState"))
+                                && find(gallery, "nextPdfPage", JButton.class) == null,
+                        "A PDF must use a lightweight tile until the user opens it");
+                clickPhoto(panel);
+                require(!scroll[0].isVisible(), "Opening a PDF must use the record's existing viewer");
+            });
+            await(() -> enabled(panel, "nextPdfPage"), "Opening a PDF must load its first page");
+            SwingUtilities.invokeAndWait(() -> find(panel, "nextPdfPage", JButton.class).doClick());
+            await(() -> enabled(panel, "previousPdfPage"), "Page navigation should load the landscape page");
+            SwingUtilities.invokeAndWait(() -> {
+                JPanel viewer = find(panel, "eventPhotoViewer", JPanel.class);
+                require(find(viewer, "eventPhotoGallery", EventPhotoGallery.class).selectedIndex() == 2,
+                        "Changing PDF pages must not change the selected attachment");
+                find(viewer, "previousEventPhoto", JButton.class).doClick();
+                require(find(viewer, "nextPdfPage", JButton.class) == null
+                                && find(viewer, "eventPhotoGallery", EventPhotoGallery.class).selectedIndex() == 1,
+                        "Changing attachments must dispose the PDF viewer and show the previous photo");
+                find(viewer, "backToPhotoRecord", JButton.class).doClick();
+                find(panel, "eventPhotoGallery", EventPhotoGallery.class).dispose();
+            });
         } finally {
             try (var files = Files.walk(root)) {
                 for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(file);
@@ -116,6 +148,11 @@ public final class EventPhotoViewerTest {
     private static boolean loaded(Component root) {
         JPanel canvas = root == null ? null : find(root, "eventPhotoPreview", JPanel.class);
         return canvas != null && "loaded".equals(canvas.getClientProperty("photoState"));
+    }
+
+    private static boolean enabled(Component root, String name) {
+        JButton button = find(root, name, JButton.class);
+        return button != null && button.isEnabled();
     }
 
     private static void clickPhoto(Component root) {

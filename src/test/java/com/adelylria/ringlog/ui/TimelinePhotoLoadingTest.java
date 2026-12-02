@@ -141,6 +141,18 @@ public final class TimelinePhotoLoadingTest {
         });
     }
 
+    public static void pdfRowsShowABadgeWithoutQueuingDecoding() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            TimelineView timeline = new TimelineView();
+            timeline.setItems(items(100, Path.of("not-opened.PDF")), ignored -> { }, 100);
+            paintViewport(timeline);
+            require(photoLabels(timeline).isEmpty()
+                            && descendants(timeline, JLabel.class).stream()
+                                    .filter(label -> "eventCardPdf".equals(label.getName())).count() == 100,
+                    "Even visible PDF rows should use a marker without scheduling file decoding");
+        });
+    }
+
     private static List<BirdEventTimelineItem> items(int count, Path photo) {
         List<BirdEventTimelineItem> result = new ArrayList<>();
         for (int index = 0; index < count; index++) {
@@ -218,6 +230,7 @@ public final class TimelinePhotoLoadingTest {
         onlyVisibleRowsLoadAndChangedFilesInvalidateTheThumbnail();
         missingAndDiscardedPhotosCannotBlockOrRepopulateTheTimeline();
         paginationKeepsExistingCardsAndTheirOpenActions();
+        pdfRowsShowABadgeWithoutQueuingDecoding();
         System.out.println("TimelinePhotoLoadingTest: PASS");
     }
 }

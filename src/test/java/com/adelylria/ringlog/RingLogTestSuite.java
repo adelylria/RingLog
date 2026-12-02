@@ -4,6 +4,7 @@ import com.adelylria.ringlog.backup.BackupExportServiceTest;
 import com.adelylria.ringlog.benchmark.BenchmarkHarnessTest;
 import com.adelylria.ringlog.media.EventPhotoServiceTest;
 import com.adelylria.ringlog.media.EventPhotoDeletionTest;
+import com.adelylria.ringlog.media.PdfAttachmentPreviewTest;
 import com.adelylria.ringlog.ui.EventPhotoRemovalUiTest;
 import com.adelylria.ringlog.ui.EditingUxTest;
 import com.adelylria.ringlog.ui.EditingIntegrationTest;
@@ -42,6 +43,7 @@ import com.adelylria.ringlog.importexport.ConflictResolutionServiceTest;
 import com.adelylria.ringlog.importexport.RingLogV3CompatibilityTest;
 import com.adelylria.ringlog.importexport.NativeExportRoundTripTest;
 import com.adelylria.ringlog.importexport.EnvironmentCatalogTransportTest;
+import com.adelylria.ringlog.importexport.EventAttachmentTransportTest;
 import com.adelylria.ringlog.repository.BirdEventRepositoryTest;
 import com.adelylria.ringlog.repository.CatalogRepositoryTest;
 import com.adelylria.ringlog.repository.EnvironmentCatalogRepositoryTest;
@@ -69,6 +71,7 @@ import com.adelylria.ringlog.ui.DateRangeFilterTest;
 import com.adelylria.ringlog.ui.TimelinePhotoLoadingTest;
 import com.adelylria.ringlog.ui.EventPhotoGalleryTest;
 import com.adelylria.ringlog.ui.EventPhotoViewerTest;
+import com.adelylria.ringlog.ui.PdfAttachmentViewerTest;
 import com.adelylria.ringlog.ui.EventPhotoEditingTest;
 import com.adelylria.ringlog.ui.CatalogFormTest;
 import com.adelylria.ringlog.ui.CatalogRefreshTest;
@@ -117,6 +120,7 @@ public final class RingLogTestSuite {
                 BirdEventFormattingTest.class,
                 BirdStatusCatalogTest.class,
                 EventPhotoServiceTest.class,
+                PdfAttachmentPreviewTest.class,
                 EventPhotoDeletionTest.class,
                 EventPhotoRemovalUiTest.class,
                 EditingUxTest.class,
@@ -142,6 +146,7 @@ public final class RingLogTestSuite {
                 RingLogV3CompatibilityTest.class,
                 NativeExportRoundTripTest.class,
                 EnvironmentCatalogTransportTest.class,
+                EventAttachmentTransportTest.class,
                 LegacyImportServiceTest.class,
                 BackupExportServiceTest.class,
                 RecordReportServiceTest.class,
@@ -170,6 +175,7 @@ public final class RingLogTestSuite {
                 TimelinePhotoLoadingTest.class,
                 EventPhotoGalleryTest.class,
                 EventPhotoViewerTest.class,
+                PdfAttachmentViewerTest.class,
                 EventPhotoEditingTest.class,
                 ThemeManagerTest.class,
                 LayoutDesignTest.class,

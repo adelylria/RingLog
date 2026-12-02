@@ -1,6 +1,7 @@
 package com.adelylria.ringlog.media;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,6 +12,10 @@ import java.sql.SQLException;
 import java.util.HexFormat;
 import java.util.ArrayList;
 import java.util.List;
+
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.io.IOUtils;
+import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
 
 import com.adelylria.ringlog.application.DataMutationCoordinator;
 import com.adelylria.ringlog.database.WritableDatabaseAccess;
@@ -26,7 +31,7 @@ import com.j256.ormlite.dao.Dao;
 import com.j256.ormlite.dao.DaoManager;
 import com.j256.ormlite.misc.TransactionManager;
 
-/** Applies photo edits to one event, never to the entire bird history. */
+/** Applies image/PDF attachment edits to one event, never to the entire bird history. */
 public final class EventPhotoService {
     private static final org.apache.logging.log4j.Logger LOG =
             org.apache.logging.log4j.LogManager.getLogger(EventPhotoService.class);
@@ -71,7 +76,7 @@ public final class EventPhotoService {
                 cleanupRemoved(removed);
                 return savedId;
             } catch (RepositoryException failure) {
-                throw new IOException("No se han guardado los cambios ni las fotos. Puedes volver a intentarlo.", failure);
+                throw new IOException("No se han guardado los cambios ni los archivos adjuntos. Puedes volver a intentarlo.", failure);
             } finally {
                 cleanup(photos, committed);
             }
@@ -112,7 +117,7 @@ public final class EventPhotoService {
         }
     }
 
-    /** @return false if the same image already belongs to this event. */
+    /** @return false if the same attachment already belongs to this event. */
     public synchronized boolean addPhoto(long eventId, Path original) throws IOException {
         if (eventId < 1) throw new IllegalArgumentException("Selecciona un registro válido.");
         try (var lease = mutations.acquireMutation()) {
@@ -139,7 +144,7 @@ public final class EventPhotoService {
                 committed = true;
                 return added;
             } catch (SQLException failure) {
-                throw new IOException("No se pudo guardar la fotografía. El archivo original no se ha modificado.", failure);
+                throw new IOException("No se pudo guardar el archivo adjunto. El original no se ha modificado.", failure);
             } finally {
                 cleanup(List.of(prepared), committed);
             }
@@ -148,32 +153,63 @@ public final class EventPhotoService {
 
     private PreparedPhoto prepare(Path original) throws IOException {
         if (original == null || !Files.isRegularFile(original)) {
-            throw new IOException("No se encuentra la imagen seleccionada.");
+            throw new IOException("No se encuentra el archivo seleccionado.");
         }
         if (Files.size(original) > PhotoImages.MAX_FILE_BYTES) {
-            throw new IOException("Selecciona una imagen de hasta 50 MB.");
+            throw new IOException("Selecciona un archivo JPG, PNG o PDF de hasta 50 MB.");
         }
         Files.createDirectories(paths.migrationDirectory());
         Path staging = Files.createTempFile(paths.migrationDirectory(), ".photo-", ".tmp");
         try {
             String hash = copyAndHash(original, staging);
-            PhotoImages.Preview verified = PhotoImages.load(staging, 1200, 900);
-            if (!verified.extension().equals("png") && !verified.extension().equals("jpg")) {
-                throw new IOException("Selecciona una fotografía en formato JPG o PNG.");
+            String extension;
+            String mimeType;
+            if (original.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")
+                    || hasPdfHeader(staging)) {
+                validatePdf(staging);
+                extension = "pdf";
+                mimeType = "application/pdf";
+            } else {
+                PhotoImages.Preview verified = PhotoImages.load(staging, 1200, 900);
+                if (!verified.extension().equals("png") && !verified.extension().equals("jpg")) {
+                    throw new IOException("Selecciona un archivo en formato JPG, PNG o PDF.");
+                }
+                extension = verified.extension();
+                mimeType = verified.mimeType();
             }
             EventPhotoEntity photo = new EventPhotoEntity();
             photo.setFileName(original.getFileName().toString());
-            photo.setMimeType(verified.mimeType());
+            photo.setMimeType(mimeType);
             photo.setContentSha256(hash);
             photo.setContentSize(Files.size(staging));
             // Independently owned files allow rollback without affecting imported or existing photos.
             Path destination = paths.eventPhotosDirectory().resolve("added")
-                    .resolve(photo.getStableKey() + '.' + verified.extension());
+                    .resolve(photo.getStableKey() + '.' + extension);
             photo.setFilePath(new MediaPathResolver(paths).toEventReference(PhotoArea.EVENTS, destination));
             return new PreparedPhoto(photo, staging, destination);
         } catch (IOException | RuntimeException failure) {
             try { Files.deleteIfExists(staging); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
+        }
+    }
+
+    private static boolean hasPdfHeader(Path file) throws IOException {
+        try (var input = Files.newInputStream(file)) {
+            return java.util.Arrays.equals(input.readNBytes(5), "%PDF-".getBytes(StandardCharsets.US_ASCII));
+        }
+    }
+
+    private static void validatePdf(Path file) throws IOException {
+        // The file-backed reader checks the document structure without loading/rendering page content.
+        // Closing it before publication also releases the staging file on Windows.
+        try (var document = Loader.loadPDF(file.toFile(), IOUtils.createTempFileOnlyStreamCache())) {
+            if (document.getNumberOfPages() < 1) {
+                throw new IOException("El PDF no contiene páginas.");
+            }
+        } catch (InvalidPasswordException protectedPdf) {
+            throw new IOException("El PDF está protegido con contraseña y no se puede abrir.", protectedPdf);
+        } catch (IOException | RuntimeException unreadablePdf) {
+            throw new IOException("No se puede leer el archivo PDF seleccionado.", unreadablePdf);
         }
     }
 
@@ -228,7 +264,7 @@ public final class EventPhotoService {
             int read;
             while ((read = input.read(buffer)) != -1) {
                 count += read;
-                if (count > PhotoImages.MAX_FILE_BYTES) throw new IOException("La imagen supera los 50 MB.");
+                if (count > PhotoImages.MAX_FILE_BYTES) throw new IOException("El archivo supera los 50 MB.");
                 digest.update(buffer, 0, read);
                 output.write(buffer, 0, read);
             }

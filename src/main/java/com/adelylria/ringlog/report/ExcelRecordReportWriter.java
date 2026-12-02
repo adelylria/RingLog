@@ -483,7 +483,7 @@ final class ExcelRecordReportWriter {
                     ? "Observaciones"
                     : "Observaciones (" + (index + 1) + ")");
         }
-        headers.add("N.º de fotos");
+        headers.add("N.º de adjuntos");
         headers.add("Archivo de origen");
         headers.add("Referencia de origen");
         return List.copyOf(headers);

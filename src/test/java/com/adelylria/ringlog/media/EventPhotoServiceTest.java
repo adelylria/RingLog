@@ -12,6 +12,13 @@ import java.util.concurrent.TimeUnit;
 
 import javax.imageio.ImageIO;
 
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
+import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
+
 import com.adelylria.ringlog.application.DataMutationCoordinator;
 import com.adelylria.ringlog.database.Database;
 import com.adelylria.ringlog.model.EventType;
@@ -160,7 +167,112 @@ public final class EventPhotoServiceTest {
                 }
             }
         }
+        pdfAttachmentsPreserveOriginalPagesAndUseTheExistingSaveTransaction();
         System.out.println("EventPhotoServiceTest: PASS");
+    }
+
+    public static void pdfAttachmentsPreserveOriginalPagesAndUseTheExistingSaveTransaction() throws Exception {
+        Path root = Files.createTempDirectory("ringlog-pdf-attachments-");
+        try {
+            AppPaths paths = AppPaths.forDataRoot(root.resolve("data"));
+            Database.initialize(paths.databasePath().toString());
+            sql(paths, "INSERT INTO species (id, stable_key, scientific_name) VALUES (1, '10000000-0000-0000-0000-000000000001', 'Turdus PDF test')");
+            sql(paths, "INSERT INTO bird (id, stable_key, species_id, ring_number) VALUES (1, '10000000-0000-0000-0000-000000000002', 1, 'TEST-1')");
+            sql(paths, "INSERT INTO bird_event (id, stable_key, bird_id, event_type, event_date) VALUES (1, '10000000-0000-0000-0000-000000000003', 1, 'RINGING', '2026-01-01')");
+            sql(paths, "INSERT INTO bird_event (id, stable_key, bird_id, event_type, event_date) VALUES (2, '10000000-0000-0000-0000-000000000004', 1, 'CONTROL', '2026-02-01')");
+            EventPhotoService service = new EventPhotoService(paths, new DataMutationCoordinator());
+            BirdEventRepository events = new BirdEventRepository(paths.databasePath().toString());
+            Path original = root.resolve("informe-original.PDF");
+            try (PDDocument document = new PDDocument()) {
+                document.getDocumentInformation().setTitle("Informe original — páginas distintas");
+                document.addPage(new PDPage(PDRectangle.A4));
+                document.addPage(new PDPage(new PDRectangle(842, 595)));
+                PDPage rotated = new PDPage(PDRectangle.A4);
+                rotated.setRotation(90);
+                document.addPage(rotated);
+                document.save(original.toFile());
+            }
+            byte[] originalBytes = Files.readAllBytes(original);
+            String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(originalBytes));
+            require(service.addPhoto(1, original) && !service.addPhoto(1, original),
+                    "PDF attachments must use the existing per-event duplicate detection");
+            require(events.findDetail(2).orElseThrow().photoPaths().isEmpty(),
+                    "Another record for the same bird must not inherit the PDF");
+            Path managed = Path.of(events.findDetail(1).orElseThrow().photoPaths().get(0));
+            require(managed.startsWith(paths.eventPhotosDirectory()) && managed.toString().endsWith(".pdf")
+                            && !managed.equals(original) && Files.mismatch(original, managed) == -1,
+                    "A PDF must remain an independent managed .pdf file with its original bytes");
+            try (var connection = Database.getConnection(paths.databasePath().toString());
+                 var statement = connection.createStatement();
+                 var row = statement.executeQuery("SELECT * FROM event_photo WHERE event_id=1")) {
+                require(row.next() && "informe-original.PDF".equals(row.getString("file_name"))
+                                && "application/pdf".equals(row.getString("mime_type"))
+                                && hash.equals(row.getString("content_sha256"))
+                                && row.getLong("content_size") == originalBytes.length
+                                && row.getString("file_path").startsWith("events/added/"),
+                        "PDF metadata must retain the original name and the exact binary identity in existing columns");
+            }
+            try (PDDocument document = Loader.loadPDF(managed.toFile())) {
+                require(document.getNumberOfPages() == 3
+                                && document.getPage(0).getMediaBox().getWidth() < document.getPage(0).getMediaBox().getHeight()
+                                && document.getPage(1).getMediaBox().getWidth() > document.getPage(1).getMediaBox().getHeight()
+                                && document.getPage(2).getRotation() == 90,
+                        "Portrait, landscape, rotated and multiple pages must survive without conversion");
+            }
+
+            Path invalid = root.resolve("invalid.pdf");
+            Files.writeString(invalid, "%PDF-1.7\nthis is not a readable PDF\n%%EOF");
+            expectFailure(() -> service.addPhoto(1, invalid));
+            Path empty = root.resolve("empty.pdf");
+            try (PDDocument document = new PDDocument()) { document.save(empty.toFile()); }
+            expectFailure(() -> service.addPhoto(1, empty));
+            Path protectedFile = root.resolve("protected.pdf");
+            try (PDDocument document = new PDDocument()) {
+                document.addPage(new PDPage(PDRectangle.A4));
+                document.protect(new StandardProtectionPolicy("owner-password", "reader-password", new AccessPermission()));
+                document.save(protectedFile.toFile());
+            }
+            expectFailure(() -> service.addPhoto(1, protectedFile));
+            require(countFiles(paths) == 1,
+                    "Unreadable, empty and password-protected PDFs must leave no managed files behind");
+
+            Path image = root.resolve("mixed-image.png");
+            ImageIO.write(new BufferedImage(32, 24, BufferedImage.TYPE_INT_RGB), "png", image.toFile());
+            var before = events.findDetail(2).orElseThrow();
+            expectFailure(() -> service.saveEvent(2L, input("TEST-1", EventType.CONTROL), List.of(original, invalid)));
+            require(before.equals(events.findDetail(2).orElseThrow()) && countFiles(paths) == 1,
+                    "An invalid PDF in a pending batch must roll back the entire event edit");
+            sql(paths, "CREATE TRIGGER reject_pdf BEFORE INSERT ON event_photo WHEN NEW.file_name='informe-original.PDF' BEGIN SELECT RAISE(ABORT, 'fixture PDF failure'); END");
+            expectFailure(() -> service.saveEvent(2L, input("TEST-1", EventType.CONTROL), List.of(image, original)));
+            require(before.equals(events.findDetail(2).orElseThrow()) && countFiles(paths) == 1,
+                    "A later PDF persistence failure must roll back earlier image rows and every newly published file");
+            sql(paths, "DROP TRIGGER reject_pdf");
+            service.saveEvent(2L, input("TEST-1", EventType.CONTROL), List.of(image, original));
+            service.saveEvent(2L, input("TEST-1", EventType.CONTROL), List.of(image, original, original));
+            require(events.findDetail(2).orElseThrow().photoPaths().size() == 2 && countFiles(paths) == 3,
+                    "Mixed image/PDF saves and repeated selections must retain exactly their two attachments");
+            String secondPdf = events.findDetail(2).orElseThrow().photoPaths().stream()
+                    .filter(path -> path.endsWith(".pdf")).findFirst().orElseThrow();
+            service.saveEvent(2L, input("TEST-1", EventType.CONTROL), List.of(), List.of(secondPdf));
+            require(events.findDetail(2).orElseThrow().photoPaths().size() == 1
+                            && !Files.exists(Path.of(secondPdf)) && Files.isRegularFile(managed) && countFiles(paths) == 2,
+                    "Removing one PDF must retain the existing image and other event's independently owned PDF");
+            long newId = service.saveEvent(null, input("PDF-NEW-1", EventType.RINGING), List.of(original));
+            Path newPdf = Path.of(events.findDetail(newId).orElseThrow().photoPaths().get(0));
+            require(Files.mismatch(original, newPdf) == -1 && Files.isRegularFile(original),
+                    "A new record must also accept the unmodified original PDF without moving it");
+            Files.delete(original);
+            require(Files.isRegularFile(managed) && Files.isRegularFile(newPdf),
+                    "Deleting the source PDF must not affect its independently managed attachments");
+            try (var files = Files.list(paths.migrationDirectory())) {
+                require(files.noneMatch(file -> file.getFileName().toString().startsWith(".photo-")),
+                        "All PDF save and rejection paths must clean their staging files");
+            }
+        } finally {
+            try (var files = Files.walk(root)) {
+                for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(file);
+            }
+        }
     }
 
     private static long countFiles(AppPaths paths) throws Exception {
