@@ -14,6 +14,8 @@ import javax.swing.JFileChooser;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JOptionPane;
+import java.util.function.BiConsumer;
+import java.util.function.IntConsumer;
 import java.util.function.Predicate;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import com.adelylria.ringlog.ui.theme.UiKit;
@@ -26,6 +28,7 @@ public final class EventPhotoEditor extends JPanel {
     private final List<Path> pending = new ArrayList<>();
     private final List<String> removed = new ArrayList<>();
     private final Predicate<JOptionPane> confirmation;
+    private BiConsumer<List<String>, Integer> onOpen;
     private List<String> existing = List.of();
     private EventPhotoGallery gallery;
     private boolean actionsEnabled = true;
@@ -67,17 +70,30 @@ public final class EventPhotoEditor extends JPanel {
     public List<Path> pendingPhotos() { return List.copyOf(pending); }
     public List<String> removedPhotos() { return List.copyOf(removed); }
 
+    public void setOpenAction(BiConsumer<List<String>, Integer> onOpen) {
+        this.onOpen = onOpen;
+        if (gallery != null) render(gallery.selectedIndex());
+    }
+
+    public void selectAttachment(int index) {
+        gallery.showPhoto(index);
+    }
+
+    public void focusAttachment() {
+        gallery.focusImage();
+    }
+
     public void reset(List<String> savedPhotos) {
         existing = List.copyOf(savedPhotos);
         pending.clear();
         removed.clear();
-        render(false);
+        render(0);
     }
 
     public void discardPending() {
         pending.clear();
         removed.clear();
-        render(false);
+        render(0);
     }
 
     private void removeSelected() {
@@ -98,8 +114,7 @@ public final class EventPhotoEditor extends JPanel {
         if (!confirmation.test(pane) || !actionsEnabled) return;
         if (alreadySaved) removed.add(saved.get(index));
         else pending.remove(index - saved.size());
-        render(false);
-        gallery.showPhoto(index);
+        render(index);
     }
 
     private boolean showConfirmation(JOptionPane pane) {
@@ -121,7 +136,7 @@ public final class EventPhotoEditor extends JPanel {
             Path normalized = file.toAbsolutePath().normalize();
             if (!pending.contains(normalized)) pending.add(normalized);
         }
-        render(true);
+        render(visibleSaved().size() + pending.size() - 1);
     }
 
     public void setMutationActionsEnabled(boolean enabled) {
@@ -142,11 +157,12 @@ public final class EventPhotoEditor extends JPanel {
         }
     }
 
-    private void render(boolean showLast) {
+    private void render(int selectedIndex) {
         if (gallery != null) gallery.dispose();
         List<String> photos = visibleSaved();
         photos.addAll(pending.stream().map(Path::toString).toList());
-        gallery = new EventPhotoGallery(photos, this::choosePhotos, showLast ? photos.size() - 1 : 0);
+        IntConsumer openSelection = onOpen == null ? null : index -> onOpen.accept(List.copyOf(photos), index);
+        gallery = new EventPhotoGallery(photos, this::choosePhotos, openSelection, selectedIndex);
         gallery.setRemoveAction(this::removeSelected);
         gallery.setMutationActionsEnabled(actionsEnabled);
         preview.removeAll();

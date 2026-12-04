@@ -1,12 +1,15 @@
 package com.adelylria.ringlog.ui.panels;
 
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.GridLayout;
 import java.awt.Insets;
+import java.awt.Point;
+import java.awt.event.ActionEvent;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.LocalDate;
@@ -21,18 +24,22 @@ import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 
 import javax.swing.Box;
+import javax.swing.AbstractAction;
 import javax.swing.BoxLayout;
 import javax.swing.DefaultListCellRenderer;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.KeyStroke;
 import javax.swing.ScrollPaneConstants;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.Timer;
 import javax.swing.event.DocumentEvent;
@@ -49,6 +56,7 @@ import com.adelylria.ringlog.repository.BirdEventRepository;
 import com.adelylria.ringlog.repository.CatalogRepository;
 import com.adelylria.ringlog.media.EventPhotoService;
 import com.adelylria.ringlog.ui.components.EventPhotoEditor;
+import com.adelylria.ringlog.ui.components.EventPhotoGallery;
 import com.adelylria.ringlog.ui.components.FormChanges;
 import com.adelylria.ringlog.ui.components.MeasurementInput;
 import com.adelylria.ringlog.ui.components.PageHeader;
@@ -102,6 +110,11 @@ public class CapturePanel extends JPanel {
     private final JButton saveButton;
     private final Timer ringLookupTimer;
     private final JPanel headerHolder;
+    private final CardLayout pages = new CardLayout();
+    private JScrollPane formScroll;
+    private JPanel attachmentPage;
+    private EventPhotoGallery attachmentPreview;
+    private Point attachmentReturnPosition;
     private Long editingEventId;
     private String preservedRingerInitials;
     private String preservedCaptureType;
@@ -139,6 +152,7 @@ public class CapturePanel extends JPanel {
             return false;
         }
         if (!changes.confirmDiscard()) return false;
+        closeAttachmentPreview(false);
         statusSelector.closeChooser();
         ringLookupTimer.stop();
         catalogLoadGeneration++;
@@ -230,7 +244,8 @@ public class CapturePanel extends JPanel {
     }
 
     private void initialize() {
-        setLayout(new BorderLayout());
+        setLayout(pages);
+        if (photoEditor != null) photoEditor.setOpenAction(this::openAttachmentPreview);
 
         JPanel page = UiKit.pagePanel();
         page.add(headerHolder, BorderLayout.NORTH);
@@ -251,11 +266,11 @@ public class CapturePanel extends JPanel {
         saveButton.addActionListener(event -> save());
         actions.add(saveButton, BorderLayout.EAST);
 
-        JScrollPane scroll = UiKit.scrollPane(form);
-        scroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
-        page.add(scroll, BorderLayout.CENTER);
+        formScroll = UiKit.scrollPane(form);
+        formScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        page.add(formScroll, BorderLayout.CENTER);
         page.add(actions, BorderLayout.SOUTH);
-        add(page, BorderLayout.CENTER);
+        add(page, "form");
 
         ringNumberField.putClientProperty(
                 "JTextField.placeholderText",
@@ -284,7 +299,59 @@ public class CapturePanel extends JPanel {
         ringNumberField.addActionListener(event -> lookupRing());
     }
 
+    private void openAttachmentPreview(List<String> files, int index) {
+        if (saving || attachmentPage != null) return;
+        attachmentReturnPosition = formScroll.getViewport().getViewPosition();
+        attachmentPage = UiKit.pagePanel();
+        attachmentPage.setName("captureAttachmentPreview");
+        attachmentPage.setLayout(new BorderLayout(0, 16));
+        JButton back = UiKit.secondaryButton("← Volver al formulario");
+        back.setName("backToCaptureForm");
+        back.addActionListener(event -> closeAttachmentPreview(true));
+        JPanel header = new JPanel(new BorderLayout(12, 0));
+        header.setOpaque(false);
+        header.add(UiKit.valueLabel("Vista previa del adjunto"), BorderLayout.CENTER);
+        header.add(back, BorderLayout.EAST);
+        attachmentPreview = EventPhotoGallery.expanded(files, index);
+        attachmentPage.add(header, BorderLayout.NORTH);
+        attachmentPage.add(attachmentPreview, BorderLayout.CENTER);
+        attachmentPage.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
+                .put(KeyStroke.getKeyStroke("ESCAPE"), "backToCaptureForm");
+        attachmentPage.getActionMap().put("backToCaptureForm", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent event) { closeAttachmentPreview(true); }
+        });
+        add(attachmentPage, "attachment");
+        pages.show(this, "attachment");
+        EventPhotoGallery opened = attachmentPreview;
+        SwingUtilities.invokeLater(() -> {
+            if (opened == attachmentPreview) opened.focusImage();
+        });
+    }
+
+    private void closeAttachmentPreview(boolean restorePosition) {
+        if (attachmentPage == null) return;
+        int selected = attachmentPreview.selectedIndex();
+        attachmentPreview.dispose();
+        attachmentPreview = null;
+        remove(attachmentPage);
+        attachmentPage = null;
+        pages.show(this, "form");
+        if (restorePosition) {
+            long generation = formGeneration;
+            Point position = attachmentReturnPosition;
+            photoEditor.selectAttachment(selected);
+            formScroll.getViewport().setViewPosition(position);
+            SwingUtilities.invokeLater(() -> {
+                if (generation == formGeneration && attachmentPage == null) {
+                    photoEditor.focusAttachment();
+                    formScroll.getViewport().setViewPosition(position);
+                }
+            });
+        }
+    }
+
     public void prepareNew() {
+        closeAttachmentPreview(false);
         formGeneration++;
         saving = false;
         if (photoEditor != null) photoEditor.reset(List.of());
@@ -347,6 +414,7 @@ public class CapturePanel extends JPanel {
         if (detail == null) {
             throw new IllegalArgumentException("Falta el registro que quieres editar.");
         }
+        closeAttachmentPreview(false);
         formGeneration++;
         saving = false;
         if (photoEditor != null) photoEditor.reset(detail.photoPaths());

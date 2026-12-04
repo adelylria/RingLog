@@ -60,8 +60,8 @@ public final class EventPhotoGallery extends JPanel {
         this(photos, onAdd, null);
     }
 
-    EventPhotoGallery(List<String> photos, Runnable onAdd, int initialIndex) {
-        this(photos, onAdd, null, false, initialIndex);
+    EventPhotoGallery(List<String> photos, Runnable onAdd, IntConsumer onOpen, int initialIndex) {
+        this(photos, onAdd, onOpen, false, initialIndex);
     }
 
     public EventPhotoGallery(List<String> photos, Runnable onAdd, IntConsumer onOpen) {
@@ -354,7 +354,7 @@ public final class EventPhotoGallery extends JPanel {
                 case "loading" -> "Cargando fotografía…";
                 case "missing" -> "Fotografía no disponible";
                 case "missingDocument" -> "PDF no disponible";
-                case "document" -> expanded ? null : "Documento PDF";
+                case "document" -> expanded ? null : onOpen == null ? "Documento PDF" : "Abrir PDF";
                 default -> null;
             };
             boolean clickable = ("loaded".equals(state) || document) && onOpen != null;
