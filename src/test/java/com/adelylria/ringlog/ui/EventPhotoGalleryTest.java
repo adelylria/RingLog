@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import javax.imageio.ImageIO;
 import javax.swing.JButton;
 import javax.swing.JLabel;
@@ -17,11 +18,16 @@ import javax.swing.JPanel;
 import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 import com.adelylria.ringlog.media.PhotoImages;
+import com.adelylria.ringlog.media.PdfThumbnail;
 import com.adelylria.ringlog.ui.components.EventPhotoGallery;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 
 public final class EventPhotoGalleryTest {
     public static void main(String[] args) throws Exception {
-        Path root = Files.createTempDirectory("ringlog-photo-gallery-");
+        Path root = Files.createTempDirectory("ringlog-photo-gallery-").toAbsolutePath().normalize();
         try {
             Path portrait = root.resolve("portrait.png");
             Path landscape = root.resolve("landscape.png");
@@ -158,12 +164,134 @@ public final class EventPhotoGalleryTest {
                 gallery.dispose();
                 holder[0].dispose();
             });
+            pdfThumbnailsLoadOnlyWhenPaintedAndKeepDocumentsOpenable(root, landscape);
         } finally {
+            Path temporaryRoot = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
+            require(root.startsWith(temporaryRoot) && !root.equals(temporaryRoot),
+                    "Only this test's isolated gallery directory may be removed");
             try (var files = Files.walk(root)) {
                 for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(file);
             }
         }
         System.out.println("EventPhotoGalleryTest: PASS");
+    }
+
+    private static void pdfThumbnailsLoadOnlyWhenPaintedAndKeepDocumentsOpenable(Path root, Path image)
+            throws Exception {
+        Path pdf = root.resolve("portrait-document.PDF");
+        try (PDDocument document = new PDDocument()) {
+            PDPage page = new PDPage(new PDRectangle(200, 600));
+            document.addPage(page);
+            try (PDPageContentStream content = new PDPageContentStream(document, page)) {
+                content.setNonStrokingColor(Color.MAGENTA);
+                content.addRect(0, 0, 200, 600);
+                content.fill();
+                content.setNonStrokingColor(Color.RED);
+                content.addRect(0, 580, 200, 20);
+                content.fill();
+                content.setNonStrokingColor(Color.BLUE);
+                content.addRect(0, 0, 200, 20);
+                content.fill();
+            }
+            document.save(pdf.toFile());
+        }
+        AtomicInteger opens = new AtomicInteger();
+        EventPhotoGallery[] single = new EventPhotoGallery[1];
+        EventPhotoGallery[] second = new EventPhotoGallery[1];
+        EventPhotoGallery[] switching = new EventPhotoGallery[1];
+        EventPhotoGallery[] failed = new EventPhotoGallery[1];
+        EventPhotoGallery[] enlarged = new EventPhotoGallery[1];
+        Path invalid = Files.writeString(root.resolve("broken-document.pdf"), "not a PDF");
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                single[0] = new EventPhotoGallery(List.of(pdf.toString()), null, index -> opens.incrementAndGet());
+                JPanel canvas = find(single[0], "eventPhotoPreview", JPanel.class);
+                require("document".equals(canvas.getClientProperty("photoState"))
+                                && "idle".equals(canvas.getClientProperty("pdfThumbnailState")),
+                        "Selecting a PDF must remain lightweight until its canvas is actually painted");
+                require(find(single[0], "pdfPageCounter", JLabel.class) == null,
+                        "The compact PDF gallery must not create the full PDF viewer");
+                canvas.getActionMap().get("openPhoto").actionPerformed(null);
+                require(opens.get() == 1 && canvas.isFocusable()
+                                && "Abrir documento PDF".equals(canvas.getAccessibleContext().getAccessibleName()),
+                        "A PDF must remain clickable and keyboard-accessible before its thumbnail loads");
+                render(single[0], 300, 210);
+                require("loading".equals(canvas.getClientProperty("pdfThumbnailState"))
+                                && "document".equals(canvas.getClientProperty("photoState")),
+                        "Painting must schedule an asynchronous thumbnail without changing the document state");
+                canvas.getActionMap().get("openPhoto").actionPerformed(null);
+                require(opens.get() == 2, "Loading the optional thumbnail must not block opening the PDF");
+            });
+            waitFor(() -> "loaded".equals(find(single[0], "eventPhotoPreview", JPanel.class)
+                    .getClientProperty("pdfThumbnailState")), "The first-page thumbnail should load asynchronously");
+            BufferedImage shared = PdfThumbnail.load(pdf);
+            require(shared != null && shared.getWidth() <= PdfThumbnail.MAX_WIDTH && shared.getHeight() <= PdfThumbnail.MAX_HEIGHT,
+                    "The gallery must use a bounded shared PDF thumbnail");
+            SwingUtilities.invokeAndWait(() -> {
+                BufferedImage painted = render(single[0], 300, 210);
+                require(painted.getRGB(150, 5) == Color.RED.getRGB()
+                                && painted.getRGB(150, 205) == Color.BLUE.getRGB()
+                                && painted.getRGB(4, 105) != Color.MAGENTA.getRGB(),
+                        "A portrait PDF thumbnail must contain the entire first page instead of cropping its ends");
+                second[0] = new EventPhotoGallery(List.of(pdf.toString()), null, index -> { });
+                render(second[0], 300, 210);
+            });
+            waitFor(() -> "loaded".equals(find(second[0], "eventPhotoPreview", JPanel.class)
+                    .getClientProperty("pdfThumbnailState")), "Another gallery must be able to reuse the PDF thumbnail");
+            SwingUtilities.invokeAndWait(() -> {
+                single[0].dispose();
+                BufferedImage painted = render(second[0], 300, 210);
+                require(painted.getRGB(150, 5) == Color.RED.getRGB() && painted.getRGB(150, 205) == Color.BLUE.getRGB(),
+                        "Disposing one gallery must leave the shared thumbnail usable by another gallery");
+                switching[0] = new EventPhotoGallery(List.of(pdf.toString(), image.toString()), null, index -> { });
+                render(switching[0], 300, 210);
+                switching[0].showPhoto(1);
+            });
+            waitForPhoto(switching[0]);
+            SwingUtilities.invokeAndWait(() -> {
+                JPanel canvas = find(switching[0], "eventPhotoPreview", JPanel.class);
+                require(canvas.getClientProperty("pdfThumbnailState") == null
+                                && render(switching[0], 300, 210).getRGB(150, 105) == Color.BLACK.getRGB(),
+                        "A cancelled PDF thumbnail must never overwrite the newly selected photograph");
+                failed[0] = new EventPhotoGallery(List.of(invalid.toString()), null, index -> opens.incrementAndGet());
+                render(failed[0], 300, 210);
+            });
+            waitFor(() -> "unavailable".equals(find(failed[0], "eventPhotoPreview", JPanel.class)
+                    .getClientProperty("pdfThumbnailState")), "A malformed PDF must fall back to its document tile");
+            SwingUtilities.invokeAndWait(() -> {
+                JPanel canvas = find(failed[0], "eventPhotoPreview", JPanel.class);
+                require("document".equals(canvas.getClientProperty("photoState")) && canvas.isFocusable()
+                                && canvas.getToolTipText().contains("PDF"),
+                        "A failed thumbnail must retain the useful PDF fallback and its open action");
+                canvas.getActionMap().get("openPhoto").actionPerformed(null);
+                require(opens.get() == 3, "A thumbnail failure must not prevent opening the original PDF");
+                enlarged[0] = EventPhotoGallery.expanded(List.of(pdf.toString()), 0);
+                render(enlarged[0], 600, 450);
+                require(find(enlarged[0], "eventPhotoPreview", JPanel.class).getClientProperty("pdfThumbnailState") == null,
+                        "The enlarged viewer must load only its requested full page, without a second thumbnail job");
+            });
+            waitFor(() -> {
+                JPanel canvas = find(enlarged[0], "pdfPageCanvas", JPanel.class);
+                return canvas != null && Integer.valueOf(0).equals(canvas.getClientProperty("RingLog.pdfPageIndex"));
+            }, "The existing enlarged PDF viewer must still render the original document");
+            require(PdfThumbnail.load(pdf) == shared, "Gallery navigation must keep using the shared cached bitmap");
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                for (EventPhotoGallery[] gallery : List.of(single, second, switching, failed, enlarged)) {
+                    if (gallery[0] != null) gallery[0].dispose();
+                }
+            });
+        }
+    }
+
+    private static void waitFor(BooleanSupplier condition, String message) throws Exception {
+        for (int attempt = 0; attempt < 150; attempt++) {
+            boolean[] complete = {false};
+            SwingUtilities.invokeAndWait(() -> complete[0] = condition.getAsBoolean());
+            if (complete[0]) return;
+            Thread.sleep(20);
+        }
+        throw new AssertionError(message);
     }
 
     private static void waitForPhoto(EventPhotoGallery gallery) throws Exception {

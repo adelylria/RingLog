@@ -1,11 +1,18 @@
 package com.adelylria.ringlog.media;
 
 import java.awt.Color;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.swing.SwingUtilities;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -96,6 +103,7 @@ public final class PdfAttachmentPreviewTest {
                 catch (IOException exception) { throw new AssertionError(exception); }
             });
             require(guarded.get(), "PDF parsing and rendering must never run on Swing's EDT");
+            verifySharedThumbnails(root, file);
             System.out.println("PdfAttachmentPreviewTest: PASS");
         } finally {
             Path temporaryRoot = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
@@ -104,6 +112,65 @@ public final class PdfAttachmentPreviewTest {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }
         }
+    }
+
+    private static void verifySharedThumbnails(Path root, Path file) throws Exception {
+        int consumers = 6;
+        var executor = Executors.newFixedThreadPool(consumers);
+        var ready = new CountDownLatch(consumers);
+        var start = new CountDownLatch(1);
+        var requests = new ArrayList<Future<BufferedImage>>();
+        BufferedImage first;
+        try {
+            for (int index = 0; index < consumers; index++) {
+                requests.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return PdfThumbnail.load(file);
+                }));
+            }
+            require(ready.await(5, TimeUnit.SECONDS), "All thumbnail consumers must start together");
+            start.countDown();
+            first = requests.get(0).get(10, TimeUnit.SECONDS);
+            require(first != null && first.getWidth() <= PdfThumbnail.MAX_WIDTH
+                            && first.getHeight() <= PdfThumbnail.MAX_HEIGHT && first.getWidth() < first.getHeight(),
+                    "Only the bounded first page must be shown as the PDF thumbnail");
+            for (var request : requests) {
+                require(request.get(10, TimeUnit.SECONDS) == first,
+                        "Concurrent views of one PDF must share the same thumbnail");
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+        require(PdfThumbnail.load(root.resolve(".").resolve(file.getFileName())) == first,
+                "Reopening through a normalized path must reuse the thumbnail");
+
+        Path replaced = root.resolve("replaced.pdf");
+        Files.writeString(replaced, "no PDF content");
+        require(PdfThumbnail.load(replaced) == null && PdfThumbnail.load(replaced) == null,
+                "A broken PDF must fall back without throwing in either view");
+        try (PDDocument document = new PDDocument()) {
+            addPage(document, new PDRectangle(480, 360), null, 0);
+            document.save(replaced.toFile());
+        }
+        Files.setLastModifiedTime(replaced, FileTime.fromMillis(System.currentTimeMillis() + 2_000));
+        BufferedImage replacement = PdfThumbnail.load(replaced);
+        require(replacement != null && replacement.getWidth() > replacement.getHeight()
+                        && PdfThumbnail.load(replaced) == replacement,
+                "Replacing a PDF must invalidate a previous failed thumbnail and reuse the new one");
+
+        Thread.currentThread().interrupt();
+        try {
+            require(PdfThumbnail.load(replaced) == null && Thread.currentThread().isInterrupted(),
+                    "A cancelled view must leave the interrupted status intact");
+        } finally {
+            Thread.interrupted();
+        }
+        for (int index = 0; index < 24; index++) {
+            Path unique = Files.copy(replaced, root.resolve("bounded-thumb-" + index + ".pdf"));
+            require(PdfThumbnail.load(unique) != null, "The bounded cache must accept new thumbnails");
+        }
+        require(PdfThumbnail.load(file) != first, "Scrolling through many PDFs must evict old bitmaps");
     }
 
     private static void addPage(PDDocument document, PDRectangle media, PDRectangle crop, int rotation) throws IOException {

@@ -14,6 +14,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.io.IOException;
 import java.awt.image.BufferedImage;
+import java.lang.ref.WeakReference;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -29,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import javax.swing.BorderFactory;
+import javax.swing.Icon;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JLabel;
@@ -38,6 +40,7 @@ import javax.swing.Timer;
 
 import com.adelylria.ringlog.model.EventType;
 import com.adelylria.ringlog.media.PhotoImages;
+import com.adelylria.ringlog.media.PdfThumbnail;
 import com.adelylria.ringlog.model.view.BirdEventTimelineItem;
 import com.adelylria.ringlog.ui.theme.SurfacePanel;
 import com.adelylria.ringlog.ui.theme.UiKit;
@@ -135,14 +138,6 @@ public class BirdEventCard extends SurfacePanel {
 
     private void addPhoto(String photoPath) {
         if (photoPath == null || photoPath.isBlank()) return;
-        if (EventPhotoGallery.isPdf(photoPath)) {
-            JLabel document = UiKit.chip("PDF");
-            document.setName("eventCardPdf");
-            document.setToolTipText("Documento PDF adjunto");
-            document.getAccessibleContext().setAccessibleName("Documento PDF adjunto");
-            add(document, BorderLayout.WEST);
-            return;
-        }
         thumbnail = new PhotoThumbnail(photoPath);
         thumbnail.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 2));
         add(thumbnail, BorderLayout.WEST);
@@ -172,20 +167,31 @@ public class BirdEventCard extends SurfacePanel {
                 });
 
         private final String file;
+        private final boolean pdf;
         private FutureTask<Void> task;
         private long generation;
         private boolean finished;
 
         private PhotoThumbnail(String file) {
             this.file = file;
-            setName("eventCardPhoto");
+            pdf = EventPhotoGallery.isPdf(file);
+            setName(pdf ? "eventCardPdf" : "eventCardPhoto");
             setPreferredSize(new Dimension(SIZE, SIZE));
-            getAccessibleContext().setAccessibleName("Fotografía del registro");
+            getAccessibleContext().setAccessibleName(pdf ? "Documento PDF adjunto" : "Fotografía del registro");
+            if (pdf) {
+                setText("PDF");
+                setToolTipText("Vista previa de la primera página del PDF");
+            }
             putClientProperty("photoState", "idle");
         }
 
         @Override
         protected void paintComponent(Graphics graphics) {
+            if (pdf && getIcon() instanceof PdfIcon icon && !icon.hasImage()) {
+                setIcon(null);
+                setText("PDF");
+                finished = false;
+            }
             if (!finished && task == null) load();
             super.paintComponent(graphics);
         }
@@ -196,7 +202,8 @@ public class BirdEventCard extends SurfacePanel {
             task = new FutureTask<>(() -> {
                 BufferedImage image = null;
                 try {
-                    image = readThumbnail(file);
+                    // PDF thumbnails share the media cache with detail; never retain them in the photo cache.
+                    image = pdf ? PdfThumbnail.load(Path.of(file)) : readThumbnail(file);
                 } catch (IOException | RuntimeException ignored) {
                     // A missing or damaged image must not prevent reading the event.
                 }
@@ -208,6 +215,7 @@ public class BirdEventCard extends SurfacePanel {
                     finished = true;
                     putClientProperty("photoState", loaded == null ? "missing" : "loaded");
                     if (loaded == null) {
+                        if (pdf) return; // Keep a readable PDF marker when its preview is unavailable.
                         java.awt.Container parent = getParent();
                         if (parent != null) {
                             parent.remove(this);
@@ -215,8 +223,10 @@ public class BirdEventCard extends SurfacePanel {
                             parent.repaint();
                         }
                     } else {
-                        setIcon(new ImageIcon(loaded));
-                        setPreferredSize(new Dimension(loaded.getWidth() + 2, loaded.getHeight()));
+                        Icon icon = pdf ? new PdfIcon(loaded) : new ImageIcon(loaded);
+                        setIcon(icon);
+                        if (pdf) setText(null);
+                        setPreferredSize(new Dimension(icon.getIconWidth() + 2, icon.getIconHeight()));
                         revalidate();
                         repaint();
                     }
@@ -272,6 +282,39 @@ public class BirdEventCard extends SurfacePanel {
         }
 
         private record PhotoKey(Path file, FileTime modified, long size) { }
+
+        /** Cards may outlive cache eviction while scrolling; only the shared media cache owns the bitmap. */
+        private static final class PdfIcon implements Icon {
+            private final WeakReference<BufferedImage> image;
+            private final int width;
+            private final int height;
+
+            PdfIcon(BufferedImage source) {
+                image = new WeakReference<>(source);
+                double ratio = Math.min((double) SIZE / source.getWidth(), (double) SIZE / source.getHeight());
+                width = Math.max(1, (int) Math.round(source.getWidth() * ratio));
+                height = Math.max(1, (int) Math.round(source.getHeight() * ratio));
+            }
+
+            boolean hasImage() { return image.get() != null; }
+            @Override public int getIconWidth() { return width; }
+            @Override public int getIconHeight() { return height; }
+
+            @Override public void paintIcon(Component component, Graphics graphics, int x, int y) {
+                BufferedImage source = image.get();
+                if (source == null) {
+                    component.repaint();
+                    return;
+                }
+                Graphics2D scaled = (Graphics2D) graphics.create();
+                try {
+                    scaled.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                    scaled.drawImage(source, x, y, width, height, null);
+                } finally {
+                    scaled.dispose();
+                }
+            }
+        }
     }
 
     private static String summarize(String observations) {

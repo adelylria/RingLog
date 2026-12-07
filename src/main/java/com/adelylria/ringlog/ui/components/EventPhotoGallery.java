@@ -10,6 +10,7 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Insets;
 import java.awt.RenderingHints;
+import java.awt.Rectangle;
 import java.awt.Shape;
 import java.awt.event.ActionEvent;
 import java.awt.event.MouseAdapter;
@@ -36,6 +37,7 @@ import javax.swing.KeyStroke;
 import javax.swing.SwingWorker;
 
 import com.adelylria.ringlog.media.PhotoImages;
+import com.adelylria.ringlog.media.PdfThumbnail;
 import com.adelylria.ringlog.ui.theme.UiKit;
 
 /** Compact gallery of photos and PDF attachments, with an optional add action. */
@@ -51,7 +53,8 @@ public final class EventPhotoGallery extends JPanel {
     private JButton remove;
     private final boolean expanded;
     private final IntConsumer onOpen;
-    private SwingWorker<PhotoImages.Preview, Void> loader;
+    private SwingWorker<?, Void> loader;
+    private String pendingPdfThumbnail;
     private PdfAttachmentViewer pdfViewer;
     private int selected;
     private long generation;
@@ -193,14 +196,18 @@ public final class EventPhotoGallery extends JPanel {
     private void clearPreview() {
         if (loader != null) loader.cancel(true);
         loader = null;
+        pendingPdfThumbnail = null;
         if (pdfViewer != null) {
             pdfViewer.dispose();
             canvas.remove(pdfViewer);
             pdfViewer = null;
         }
-        canvas.document = false;
-        if (canvas.image != null) canvas.image.flush();
+        // PDF thumbnails belong to the shared cache; only photo previews are owned here.
+        if (canvas.image != null && !canvas.document) canvas.image.flush();
         canvas.image = null;
+        canvas.document = false;
+        canvas.putClientProperty("pdfThumbnailState", null);
+        canvas.getAccessibleContext().setAccessibleDescription(null);
     }
 
     private void select(int index) {
@@ -231,12 +238,15 @@ public final class EventPhotoGallery extends JPanel {
                 }
                 canvas.add(pdfViewer);
                 canvas.revalidate();
+            } else {
+                pendingPdfThumbnail = file;
+                canvas.putClientProperty("pdfThumbnailState", "idle");
             }
             canvas.setState("document");
             return;
         }
         canvas.setState("loading");
-        loader = new SwingWorker<>() {
+        loader = new SwingWorker<PhotoImages.Preview, Void>() {
             @Override
             protected PhotoImages.Preview doInBackground() throws Exception {
                 return PhotoImages.load(Path.of(file), expanded ? 2400 : 1200, expanded ? 1800 : 900);
@@ -257,6 +267,43 @@ public final class EventPhotoGallery extends JPanel {
                 } catch (ExecutionException failure) {
                     canvas.setState("missing");
                 }
+            }
+        };
+        loader.execute();
+    }
+
+    /** Painting only schedules the job: parsing/rasterizing always happens outside Swing's EDT. */
+    private void startPdfThumbnailIfNeeded() {
+        if (pendingPdfThumbnail == null || expanded || !canvas.document) return;
+        String file = pendingPdfThumbnail;
+        pendingPdfThumbnail = null;
+        long request = generation;
+        canvas.putClientProperty("pdfThumbnailState", "loading");
+        canvas.getAccessibleContext().setAccessibleDescription("Cargando la miniatura del PDF.");
+        loader = new SwingWorker<BufferedImage, Void>() {
+            @Override protected BufferedImage doInBackground() {
+                try { return PdfThumbnail.load(Path.of(file)); }
+                catch (InvalidPathException invalid) { return null; }
+            }
+
+            @Override protected void done() {
+                if (request != generation) return;
+                loader = null;
+                BufferedImage thumbnail = null;
+                try {
+                    thumbnail = get();
+                } catch (CancellationException ignored) {
+                    return;
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException unavailable) {
+                    // The document stays openable even if its optional thumbnail is unavailable.
+                }
+                canvas.image = thumbnail;
+                canvas.putClientProperty("pdfThumbnailState", thumbnail == null ? "unavailable" : "loaded");
+                canvas.getAccessibleContext().setAccessibleDescription(thumbnail == null
+                        ? "Miniatura del PDF no disponible." : "Miniatura de la primera página del PDF.");
+                canvas.repaint();
             }
         };
         loader.execute();
@@ -370,6 +417,10 @@ public final class EventPhotoGallery extends JPanel {
         @Override
         protected void paintComponent(Graphics graphics) {
             super.paintComponent(graphics);
+            if (pendingPdfThumbnail != null && getWidth() > 0 && getHeight() > 0) {
+                Rectangle clip = graphics.getClipBounds();
+                if (clip == null || clip.intersects(0, 0, getWidth(), getHeight())) startPdfThumbnailIfNeeded();
+            }
             Graphics2D g = (Graphics2D) graphics.create();
             try {
                 g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -380,8 +431,8 @@ public final class EventPhotoGallery extends JPanel {
                 if (image != null) {
                     double scaleX = (double) getWidth() / image.getWidth();
                     double scaleY = (double) getHeight() / image.getHeight();
-                    // Cover only the thumbnail. The viewer always contains the whole original image.
-                    double scale = expanded ? Math.min(scaleX, scaleY) : Math.max(scaleX, scaleY);
+                    // Photographs cover the compact frame; PDF pages and enlarged photos remain whole.
+                    double scale = expanded || document ? Math.min(scaleX, scaleY) : Math.max(scaleX, scaleY);
                     int width = Math.max(1, (int) Math.ceil(image.getWidth() * scale));
                     int height = Math.max(1, (int) Math.ceil(image.getHeight() * scale));
                     int x = (getWidth() - width) / 2;
@@ -391,6 +442,13 @@ public final class EventPhotoGallery extends JPanel {
                     g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
                     g.drawImage(image, x, y, width, height, null);
                     g.setClip(frameClip);
+                    if (document && !expanded) {
+                        g.setColor(new Color(25, 33, 28, 205));
+                        g.fillRoundRect(10, getHeight() - 31, 36, 21, 8, 8);
+                        g.setColor(Color.WHITE);
+                        g.setFont(getFont().deriveFont(java.awt.Font.BOLD, 11f));
+                        g.drawString("PDF", 16, getHeight() - 16);
+                    }
                 } else if (message != null) {
                     g.setColor(UiKit.mutedColor());
                     int x = (getWidth() - 40) / 2;
