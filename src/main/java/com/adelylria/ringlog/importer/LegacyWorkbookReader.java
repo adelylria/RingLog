@@ -31,6 +31,8 @@ import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
 
+import com.adelylria.ringlog.model.EventType;
+
 public final class LegacyWorkbookReader {
 
     private static final String FORMAT = "RingLog Import";
@@ -48,11 +50,6 @@ public final class LegacyWorkbookReader {
     private static final long MAX_TEXT_CHARACTERS = 5_000_000L;
     private static final long MAX_TOTAL_TEXT_CHARACTERS = 20_000_000L;
     private static final String TEXT_REFERENCE_PREFIX = "@@RINGLOG_TEXT:";
-    private static final Set<String> EVENT_TYPES = Set.of(
-            "RINGING",
-            "CONTROL",
-            "RECOVERY"
-    );
     private static final DateTimeFormatter FLEXIBLE_TIME = new DateTimeFormatterBuilder()
             .appendValue(ChronoField.HOUR_OF_DAY)
             .appendLiteral(':')
@@ -559,7 +556,7 @@ public final class LegacyWorkbookReader {
                     sheet,
                     rowIndex
             ).toUpperCase(Locale.ROOT);
-            if (!EVENT_TYPES.contains(eventType)) {
+            if (!EventType.isDatabaseValue(eventType)) {
                 throw invalid(sheet, rowIndex, "Tipo de evento no válido: " + eventType);
             }
             Double wing = nonNegative(row, columns, "wing", sheet, rowIndex);

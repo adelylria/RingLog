@@ -58,9 +58,11 @@ public class BirdEventCard extends SurfacePanel {
                 .distinct()
                 .toList();
         boolean hasJourney = historyTypes.size() > 1;
+        boolean pendingReview = "REVIEW".equalsIgnoreCase(item.reviewStatus());
+        boolean separateHistory = historyTypes.size() > 2 || (hasJourney && pendingReview);
         String journey = hasJourney ? journeyText(historyTypes) : null;
         setBorder(UiKit.cardBorder());
-        setMaximumSize(new Dimension(Integer.MAX_VALUE, 164));
+        setMaximumSize(new Dimension(Integer.MAX_VALUE, separateHistory ? 194 : 164));
         getAccessibleContext().setAccessibleName(
                 item.eventType() + " · " + item.species() + " · " + item.ringNumber()
                         + (hasJourney ? " · " + journey : "")
@@ -75,17 +77,26 @@ public class BirdEventCard extends SurfacePanel {
         metadata.setAlignmentX(Component.LEFT_ALIGNMENT);
         metadata.add(UiKit.chip(UiKit.time(item.eventTime())));
         metadata.add(UiKit.muted("Anilla " + UiKit.display(item.ringNumber())));
-        if (hasJourney) {
-            addJourneyChips(metadata, historyTypes);
-        } else {
+        if (!hasJourney) {
             metadata.add(UiKit.chip(item.eventType().toString()));
+        } else if (!separateHistory) {
+            addJourneyChips(metadata, historyTypes);
         }
-        if ("REVIEW".equalsIgnoreCase(item.reviewStatus())) {
+        if (pendingReview) {
             JLabel review = UiKit.chip("Revisar");
             review.setToolTipText("Este registro tiene datos pendientes de comprobar");
             metadata.add(review);
         }
         text.add(metadata);
+        if (separateHistory) {
+            // Keep all four types visible next to a thumbnail at the minimum window width.
+            JPanel history = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+            history.setOpaque(false);
+            history.setAlignmentX(Component.LEFT_ALIGNMENT);
+            addJourneyChips(history, historyTypes);
+            text.add(javax.swing.Box.createVerticalStrut(4));
+            text.add(history);
+        }
         text.add(javax.swing.Box.createVerticalStrut(8));
 
         JLabel species = UiKit.valueLabel(item.species());

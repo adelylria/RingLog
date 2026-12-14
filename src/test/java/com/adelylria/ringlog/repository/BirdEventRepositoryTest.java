@@ -577,6 +577,20 @@ public final class BirdEventRepositoryTest {
                     "A control should reuse the existing bird");
             require(repository.findEventsByBird(bird.id()).size() == 2,
                     "The new bird should have ringing and control history");
+            long autocontrolId = repository.insert(eventInput(
+                    "TEST-0001", null, EventType.AUTOCONTROL, 1L, null
+            ));
+            BirdEventDetail autocontrol = repository.findDetail(autocontrolId).orElseThrow();
+            require(autocontrol.birdId() == bird.id() && autocontrol.eventType() == EventType.AUTOCONTROL,
+                    "Autocontrol must be a distinct type on the same bird");
+            require(repository.findEventsByBird(bird.id()).stream().allMatch(item ->
+                            item.historyEventTypes().equals(List.of(
+                                    EventType.RINGING, EventType.CONTROL, EventType.AUTOCONTROL))),
+                    "The ring history must distinguish Control from Autocontrol");
+            repository.update(controlId, eventInput("TEST-0001", 1L, EventType.AUTOCONTROL, 1L, null));
+            require(repository.findReportRows(List.of(controlId)).get(0).eventType() == EventType.AUTOCONTROL
+                            && repository.findEventsByBird(bird.id()).size() == 3,
+                    "Editing a control must update reports without creating another event");
         } finally {
             Files.deleteIfExists(copy);
         }
@@ -591,6 +605,12 @@ public final class BirdEventRepositoryTest {
                             "UNKNOWN-01", null, EventType.CONTROL, 1L, null
                     )),
                     "An unknown bird cannot receive a control"
+            );
+            requireThrows(
+                    () -> repository.insert(eventInput(
+                            "UNKNOWN-01", 1L, EventType.AUTOCONTROL, 1L, null
+                    )),
+                    "An unknown bird cannot receive an autocontrol"
             );
             requireThrows(
                     () -> repository.insert(eventInput(

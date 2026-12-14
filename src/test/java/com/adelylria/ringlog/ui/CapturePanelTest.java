@@ -74,6 +74,36 @@ public final class CapturePanelTest {
         );
     }
 
+    public static void newRecordsStartAtTopAfterSwingUpdatesTheFields() throws Exception {
+        CapturePanel[] holder = new CapturePanel[1];
+        SwingUtilities.invokeAndWait(() -> {
+            CapturePanel panel = new CapturePanel(new BirdEventRepository("unused.db"), emptyCatalog(),
+                    ignored -> { }, () -> { });
+            holder[0] = panel;
+            panel.setSize(800, 620);
+            descendantsOfType(panel, Container.class).forEach(Container::doLayout);
+        });
+        CapturePanel panel = holder[0];
+        SwingUtilities.invokeAndWait(() -> {
+            var viewport = find(panel, JScrollPane.class).getViewport();
+            require(viewport.getViewSize().height > viewport.getExtentSize().height,
+                    "This test needs a form taller than the viewport");
+            require(viewport.getViewPosition().y == 0,
+                    "The first record must open at Datos generales after the default status loads");
+            findNamed(panel, "ageEuringCodeField", JTextField.class).setText("3");
+            find(panel, BirdStatusSelector.class).setCodes(List.of("F5", "L1"));
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            var viewport = find(panel, JScrollPane.class).getViewport();
+            viewport.setViewPosition(new java.awt.Point(0, 480));
+            require(viewport.getViewPosition().y > 0, "Start with a scrolled draft");
+            panel.prepareNew();
+            require(viewport.getViewPosition().y == 0, "A new record must immediately reset the previous scroll");
+        });
+        SwingUtilities.invokeAndWait(() -> require(find(panel, JScrollPane.class).getViewport().getViewPosition().y == 0,
+                "Deferred caret updates from cleared fields must not scroll the new record down"));
+    }
+
     public static void saveActionStaysOutsideScrollableFields() {
         CapturePanel panel = new CapturePanel();
         JScrollPane scroll = find(panel, JScrollPane.class);
@@ -332,8 +362,8 @@ public final class CapturePanelTest {
                 "Editing must preserve the condition independently of the vital state");
     }
 
-    public static void multipleStatesChangeImmediatelyAndSaveWithoutLosingHistoricalCodes() throws Exception {
-        CatalogRepository catalog = new CatalogRepository("unused.db") {
+    private static CatalogRepository emptyCatalog() {
+        return new CatalogRepository("unused.db") {
             @Override public List<SpeciesOption> findSpeciesOptions() { return List.of(); }
             @Override public List<PlaceSummary> findPlaceSummaries() { return List.of(); }
             @Override public List<com.adelylria.ringlog.model.view.CaptureMethodOption> findCaptureMethods() {
@@ -343,6 +373,10 @@ public final class CapturePanelTest {
                 return List.of();
             }
         };
+    }
+
+    public static void multipleStatesChangeImmediatelyAndSaveWithoutLosingHistoricalCodes() throws Exception {
+        CatalogRepository catalog = emptyCatalog();
         AtomicReference<BirdEventInput> saved = new AtomicReference<>();
         AtomicInteger callbacks = new AtomicInteger(), writes = new AtomicInteger();
         AtomicInteger cancellations = new AtomicInteger(), confirmations = new AtomicInteger();
@@ -1003,6 +1037,7 @@ public final class CapturePanelTest {
         blankOptionalNumbersBecomeNull();
         decimalCommaIsAccepted();
         formNeverScrollsHorizontally();
+        newRecordsStartAtTopAfterSwingUpdatesTheFields();
         saveActionStaysOutsideScrollableFields();
         formDoesNotExposeRawCaptureCode();
         dateSelectorUsesSpanishMonthsAndCorrectsInvalidDays();

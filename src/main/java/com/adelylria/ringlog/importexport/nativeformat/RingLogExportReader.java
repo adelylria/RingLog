@@ -31,6 +31,7 @@ import com.adelylria.ringlog.importexport.WorkbookFormatDetector;
 import com.adelylria.ringlog.importexport.WorkbookProfile;
 import com.adelylria.ringlog.importexport.nativeformat.NativeExportModel.MediaFile;
 import com.adelylria.ringlog.importexport.nativeformat.NativeExportModel.NativeRow;
+import com.adelylria.ringlog.model.EventType;
 
 /** Strict reader for the lossless, stable-key RingLog Export v1 contract. */
 public final class RingLogExportReader {
@@ -50,12 +51,19 @@ public final class RingLogExportReader {
                         "El lector nativo recibió un formato diferente."
                 );
             }
+            String version = profile.metadata().get("schema_version");
+            if (version == null || !Set.of("3", "4", "5", "6", "7", "8", "9").contains(version)) {
+                throw new ImportValidationException(
+                        "El archivo exportado no corresponde a una versión compatible de RingLog."
+                );
+            }
+            int schema = Integer.parseInt(version);
             rejectFormulas(workbook);
             Map<String, String> textStore = readTextStore(workbook);
             Map<String, List<NativeRow>> sheets = new LinkedHashMap<>();
-            boolean legacySchema = Set.of("3", "4", "5")
-                    .contains(profile.metadata().get("schema_version"));
-            boolean legacyEnvironment = !"8".equals(profile.metadata().get("schema_version"));
+            boolean legacySchema = schema < 6;
+            boolean legacyTemperature = schema < 7;
+            boolean legacyEnvironment = schema < 8;
             int totalRows = 0;
             for (Map.Entry<String, List<String>> definition : NativeSchema.SHEETS.entrySet()) {
                 if (legacySchema && "capture_methods".equals(definition.getKey())
@@ -70,7 +78,7 @@ public final class RingLogExportReader {
                 }
                 List<NativeRow> rows = readRows(
                         workbook, definition.getKey(), definition.getValue(), textStore,
-                        legacySchema, !Set.of("7", "8").contains(profile.metadata().get("schema_version"))
+                        legacySchema, legacyTemperature
                 );
                 totalRows += rows.size();
                 if (totalRows > MAX_DATA_ROWS) {
@@ -238,11 +246,6 @@ public final class RingLogExportReader {
 
     private static void validate(NativeExportModel model, boolean packaged) {
         UUID.fromString(requiredMetadata(model, "export_id"));
-        if (!Set.of("3", "4", "5", "6", "7", "8").contains(requiredMetadata(model, "schema_version"))) {
-            throw new IllegalArgumentException(
-                    "El export no corresponde a un schema RingLog compatible."
-            );
-        }
         Set<String> species = unique(model.rows("species"), "stable_key", "species");
         Set<String> birds = unique(model.rows("birds"), "stable_key", "birds");
         Set<String> places = unique(model.rows("places"), "stable_key", "places");
@@ -273,6 +276,9 @@ public final class RingLogExportReader {
         }
         Set<String> events = unique(model.rows("events"), "stable_key", "events");
         for (NativeRow event : model.rows("events")) {
+            if (!EventType.isDatabaseValue(required(event, "event_type"))) {
+                throw new IllegalArgumentException("Tipo de registro no válido.");
+            }
             String temperature = event.value("temperature_celsius");
             if (temperature != null) {
                 int value;

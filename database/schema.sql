@@ -1,6 +1,6 @@
 PRAGMA foreign_keys = ON;
 
--- RingLog schema v8. Stable identities are supplied by Java, never SQLite.
+-- RingLog schema v9. Stable identities are supplied by Java, never SQLite.
 CREATE TABLE species (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     stable_key TEXT NOT NULL CHECK (length(trim(stable_key)) > 0),
@@ -86,7 +86,7 @@ CREATE TABLE bird_event (
     stable_key TEXT NOT NULL CHECK (length(trim(stable_key)) > 0),
     migration_key TEXT,
     bird_id INTEGER NOT NULL,
-    event_type TEXT NOT NULL CHECK (event_type IN ('RINGING', 'CONTROL', 'RECOVERY')),
+    event_type TEXT NOT NULL CHECK (event_type IN ('RINGING', 'CONTROL', 'AUTOCONTROL', 'RECOVERY')),
     event_date TEXT NOT NULL,
     event_time TEXT,
     place_id INTEGER,
@@ -334,4 +334,4 @@ BEGIN
     UPDATE bird_event SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
 END;
 
-PRAGMA user_version = 8;
+PRAGMA user_version = 9;

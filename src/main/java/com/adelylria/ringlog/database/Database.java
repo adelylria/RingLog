@@ -35,7 +35,7 @@ import com.adelylria.ringlog.storage.AppPaths;
 
 public final class Database {
 
-    public static final int SCHEMA_VERSION = 8;
+    public static final int SCHEMA_VERSION = 9;
 
     private static final String SCHEMA_RESOURCE = "/database/schema.sql";
     private static final Map<String, Set<String>> REQUIRED_COLUMNS = Map.ofEntries(

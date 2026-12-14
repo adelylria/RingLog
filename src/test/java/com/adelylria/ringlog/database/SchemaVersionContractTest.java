@@ -1,5 +1,6 @@
 package com.adelylria.ringlog.database;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -7,6 +8,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Comparator;
+import java.util.List;
 
 import com.adelylria.ringlog.storage.AppPaths;
 import com.adelylria.ringlog.storage.MediaPathResolver;
@@ -16,16 +18,14 @@ public final class SchemaVersionContractTest {
     private SchemaVersionContractTest() {
     }
 
-    public static void freshDatabaseUsesSchemaV8() throws Exception {
-        Path root = Files.createTempDirectory("ringlog-schema-v8-fresh-");
+    public static void freshDatabaseUsesSchemaV9() throws Exception {
+        Path root = Files.createTempDirectory("ringlog-schema-v9-fresh-");
         try {
             Path database = root.resolve("data/ringlog.db");
             Database.initialize(database.toString());
 
-            require(userVersion(database) == 8,
-                    "A fresh RingLog database must advertise environment-catalog schema v8");
-            require(Database.SCHEMA_VERSION == 8,
-                    "The shared current schema constant must be v8");
+            require(userVersion(database) == 9 && Database.SCHEMA_VERSION == 9,
+                    "A fresh RingLog database must advertise the autocontrol schema v9");
             require(hasColumn(database, "place", "autonomous_community")
                             && hasColumn(database, "place", "country"),
                     "A fresh database must include both administrative place fields");
@@ -38,12 +38,126 @@ public final class SchemaVersionContractTest {
         }
     }
 
+    private static void initializeV8(Path database) throws Exception {
+        Files.createDirectories(database.getParent());
+        try (var schema = Database.class.getResourceAsStream("/database/schema.sql");
+             Connection connection = Database.getConnection(database.toString());
+             Statement statement = connection.createStatement()) {
+            String previous = new String(schema.readAllBytes(), StandardCharsets.UTF_8)
+                    .replace("'AUTOCONTROL', ", "")
+                    .replace("PRAGMA user_version = 9;", "PRAGMA user_version = 8;");
+            SchemaMigrationTest.executeStatements(statement, previous);
+        }
+    }
+
+    public static void v8AutocontrolUpgradeKeepsEventReferencesAndSequence() throws Exception {
+        Path root = Files.createTempDirectory("ringlog-autocontrol-v8-to-v9-");
+        try {
+            AppPaths paths = AppPaths.forDataRoot(root);
+            Path database = paths.databasePath();
+            initializeV8(database);
+            insertPhoto(database, "events/history/photo.jpg");
+            try (Connection connection = Database.getConnection(database.toString());
+                 Statement statement = connection.createStatement()) {
+                requireSqlFailure(() -> statement.executeUpdate("UPDATE bird_event SET event_type='AUTOCONTROL'"),
+                        "The old schema must reject the new type before migration");
+                statement.executeUpdate("""
+                        UPDATE bird_event SET event_type='CONTROL', updated_at='2025-01-02 12:00:00',
+                            observations='Notas', temperature_celsius=-2, capture_method_id=1
+                        """);
+                statement.executeUpdate("""
+                        INSERT INTO event_source_alias(stable_key, event_id, source_name, source_reference)
+                        VALUES ('alias', 1, 'Excel', 'sheet-1')
+                        """);
+                statement.executeUpdate("""
+                        INSERT INTO import_batch(stable_key,source_format,format_version,source_name,import_mode)
+                        VALUES ('batch','EXCEL','5','Test','MERGE')
+                        """);
+                statement.executeUpdate("""
+                        INSERT INTO migration_conflict(stable_key,conflict_key,import_batch_id,event_id,conflict_type)
+                        VALUES ('conflict','c-1',1,1,'DATE')
+                        """);
+                statement.executeUpdate("""
+                        INSERT INTO bird_event(id,stable_key,bird_id,event_type,event_date)
+                        VALUES (10,'deleted',1,'RECOVERY','2026-09-01')
+                        """);
+                statement.executeUpdate("DELETE FROM bird_event WHERE id=10");
+            }
+            DatabaseUpgradeService service = new DatabaseUpgradeService();
+            require(service.inspect(database, new MediaPathResolver(paths)).state()
+                            == DatabaseUpgradeService.SchemaState.SQL_UPGRADE_REQUIRED,
+                    "A v8 diary should be offered the SQL upgrade");
+            DatabaseUpgradeResult result = service.upgrade(paths);
+            require(result.fromSchema() == 8 && result.targetSchema() == 9 && result.steps().size() == 1
+                            && userVersion(result.backup().database()) == 8,
+                    "Upgrade v8 once, retaining a validated v8 backup");
+            try (Connection connection = Database.getConnection(database.toString());
+                 Statement statement = connection.createStatement()) {
+                try (ResultSet rows = statement.executeQuery("""
+                        SELECT e.id FROM bird_event e
+                        JOIN event_photo p ON p.event_id=e.id
+                        JOIN event_source_alias a ON a.event_id=e.id
+                        JOIN migration_conflict c ON c.event_id=e.id
+                        WHERE e.id=1 AND e.stable_key='00000000-0000-0000-0000-000000000003'
+                            AND e.event_type='CONTROL' AND e.updated_at='2025-01-02 12:00:00'
+                            AND e.observations='Notas' AND e.temperature_celsius=-2 AND e.capture_method_id=1
+                            AND p.file_path='events/history/photo.jpg'
+                        """)) {
+                    require(rows.next() && !rows.next(), "The existing control and all dependent rows must survive");
+                }
+                statement.executeUpdate("""
+                        INSERT INTO bird_event(stable_key,bird_id,event_type,event_date)
+                        VALUES ('new',1,'AUTOCONTROL','2026-09-02')
+                        """);
+                try (ResultSet rows = statement.executeQuery("SELECT id FROM bird_event WHERE event_type='AUTOCONTROL'")) {
+                    require(rows.next() && rows.getLong(1) == 11, "A new autocontrol must not reuse deleted IDs");
+                }
+                requireSqlFailure(() -> statement.executeUpdate("UPDATE bird_event SET event_type='INVALID'"),
+                        "The replacement CHECK must still reject unsupported event types");
+            }
+            require(service.upgrade(paths).backup() == null, "Reopening must not repeat the upgrade");
+        } finally {
+            deleteDirectory(root);
+        }
+    }
+
+    public static void failedRebuildRollsBackBeforeRestoringAutoCommit() throws Exception {
+        Path root = Files.createTempDirectory("ringlog-autocontrol-rollback-");
+        try {
+            AppPaths paths = AppPaths.forDataRoot(root);
+            Path database = paths.databasePath();
+            initializeV8(database);
+            insertPhoto(database, "events/history/photo.jpg");
+            AssertionError interruption = new AssertionError("Simulated failure after rebuilding bird_event");
+            SqlTransactionalMigration interrupted = new SqlTransactionalMigration() {
+                @Override public int fromSchema() { return 9; }
+                @Override public int targetSchema() { return 10; }
+                @Override public void migrate(Connection connection) { throw interruption; }
+            };
+            DatabaseUpgradeService service = new DatabaseUpgradeService(10,
+                    new SchemaMigrationRegistry(List.of(new V8ToV9AutocontrolMigration(), interrupted)),
+                    new SchemaBackupService(), new DatabaseIntegrityValidator(), "test");
+            try {
+                service.upgrade(paths);
+                throw new AssertionError("The simulated failure must surface");
+            } catch (AssertionError failure) {
+                if (failure != interruption) throw failure;
+            }
+            require(userVersion(database) == 8 && "events/history/photo.jpg".equals(photoPath(database)),
+                    "Restoring auto-commit must not publish the interrupted migration");
+            require(new DatabaseUpgradeService().upgrade(paths).fromSchema() == 8,
+                    "A failed upgrade must be retryable from the original schema");
+        } finally {
+            deleteDirectory(root);
+        }
+    }
+
     public static void v6TemperatureUpgradeBacksUpAndPreservesHistoricalData() throws Exception {
         Path root = Files.createTempDirectory("ringlog-temperature-v6-to-v7-");
         try {
             AppPaths paths = AppPaths.forDataRoot(root);
             Path database = paths.databasePath();
-            Database.initialize(database.toString());
+            initializeV8(database);
             insertPhoto(database, "events/history/photo.jpg");
             try (Connection connection = Database.getConnection(database.toString());
                  Statement statement = connection.createStatement()) {
@@ -56,9 +170,9 @@ public final class SchemaVersionContractTest {
                         """);
             }
             DatabaseUpgradeResult upgraded = new DatabaseUpgradeService().upgrade(paths);
-            require(upgraded.fromSchema() == 6 && upgraded.targetSchema() == 8
-                            && upgraded.steps().size() == 2,
-                    "A real schema-v6 diary must take the additive temperature and environment migrations");
+            require(upgraded.fromSchema() == 6 && upgraded.targetSchema() == 9
+                            && upgraded.steps().size() == 3,
+                    "A v6 diary must take the temperature, environment and autocontrol migrations");
             require(upgraded.backup() != null && userVersion(upgraded.backup().database()) == 6
                             && !hasColumn(upgraded.backup().database(), "bird_event", "temperature_celsius"),
                     "The validated pre-upgrade backup must retain the original schema-v6 structure");
@@ -105,7 +219,7 @@ public final class SchemaVersionContractTest {
         try {
             AppPaths paths = AppPaths.forDataRoot(root);
             Path database = paths.databasePath();
-            Database.initialize(database.toString());
+            initializeV8(database);
             insertPhoto(database, "events/history/environment.jpg");
             try (Connection connection = Database.getConnection(database.toString());
                  Statement statement = connection.createStatement()) {
@@ -118,8 +232,8 @@ public final class SchemaVersionContractTest {
                         """);
             }
             DatabaseUpgradeResult upgraded = new DatabaseUpgradeService().upgrade(paths);
-            require(upgraded.fromSchema() == 7 && upgraded.targetSchema() == 8 && upgraded.steps().size() == 1,
-                    "Schema-v7 diaries require exactly the additive environment catalog migration");
+            require(upgraded.fromSchema() == 7 && upgraded.targetSchema() == 9 && upgraded.steps().size() == 2,
+                    "A v7 diary must take the environment and autocontrol migrations");
             require(upgraded.backup() != null && userVersion(upgraded.backup().database()) == 7
                             && !hasColumn(upgraded.backup().database(), "environment_option", "id"),
                     "The validated pre-upgrade backup must retain the original schema-v7 diary");
@@ -436,7 +550,9 @@ public final class SchemaVersionContractTest {
     }
 
     public static void main(String[] args) throws Exception {
-        freshDatabaseUsesSchemaV8();
+        freshDatabaseUsesSchemaV9();
+        v8AutocontrolUpgradeKeepsEventReferencesAndSequence();
+        failedRebuildRollsBackBeforeRestoringAutoCommit();
         v7EnvironmentUpgradePreservesHistoricalTextAndTemperature();
         v6TemperatureUpgradeBacksUpAndPreservesHistoricalData();
         v5CaptureMethodMigrationPreservesHistoricalEvents();

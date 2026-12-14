@@ -266,7 +266,7 @@ public class CaptureListPanel extends JPanel {
         page.add(new PageHeader(
                 "ARCHIVO VIVO",
                 "Registros",
-                "Anillamientos, controles y recuperaciones como páginas de tu diario.",
+                "Anillamientos, controles, autocontroles y recuperaciones como páginas de tu diario.",
                 action
         ), BorderLayout.NORTH);
 

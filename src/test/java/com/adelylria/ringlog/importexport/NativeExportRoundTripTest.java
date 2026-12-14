@@ -58,6 +58,7 @@ public final class NativeExportRoundTripTest {
             String reversed = BirdStatuses.encode(List.of("E0", "F2"));
             String historic = "  F2, E0 · anotación histórica  ";
             List<String> statuses = List.of(multiple, reversed, historic, "F2, E0", "B0");
+            List<String> eventTypes = List.of("RINGING", "CONTROL", "AUTOCONTROL", "AUTOCONTROL", "RECOVERY");
             try (Connection connection = Database.getConnection(source.databasePath().toString());
                  Statement statement = connection.createStatement()) {
                 statement.executeUpdate("INSERT INTO species(stable_key, scientific_name) VALUES('50505050-5050-4050-8050-505050505055', 'Multiple status fixture')");
@@ -69,7 +70,7 @@ public final class NativeExportRoundTripTest {
                         """)) {
                     for (int index = 0; index < statuses.size(); index++) {
                         insert.setString(1, "70707070-7070-4070-8070-00000000000" + (index + 1));
-                        insert.setString(2, index == 0 ? "RINGING" : "CONTROL");
+                        insert.setString(2, eventTypes.get(index));
                         insert.setString(3, "2026-11-0" + (index + 1));
                         insert.setString(4, "STATUS:" + index);
                         insert.setString(5, statuses.get(index));
@@ -77,7 +78,7 @@ public final class NativeExportRoundTripTest {
                     }
                 }
             }
-            String rawStatuses = "SELECT event_date || '|' || hex(status) FROM bird_event";
+            String rawStatuses = "SELECT event_date || '|' || event_type || '|' || hex(status) FROM bird_event";
             Set<String> expected = rows(source.databasePath(), rawStatuses);
             Path nativeFile = new RingLogExporter(source.databasePath().toString())
                     .exportTo(root.resolve("multiple-native")).file();
@@ -98,15 +99,22 @@ public final class NativeExportRoundTripTest {
                             "Multiple and historical statuses must restore normally");
                     require(importer.execute(plan).status() == ImportExecutionResult.Status.ALREADY_IMPORTED,
                             "Repeated restore must not reinterpret or duplicate multi-status records");
-                    Path changed = rewriteFirstStatus(file, root.resolve("reordered-" + file.getFileName()),
-                            reversed, file.equals(nativeFile));
+                    Path changed = rewriteFirstEventField(file, root.resolve("reordered-" + file.getFileName()),
+                            "status", reversed, file.equals(nativeFile));
                     try (ImportPlan changedPlan = new ImportCoordinator().analyze(changed)) {
                         require(!plan.fingerprint().equals(changedPlan.fingerprint()),
                                 "Changing only the order of encoded states must change the raw-content fingerprint");
                     }
                 }
                 require(expected.equals(rows(target.databasePath(), rawStatuses)),
-                        "All status bytes, selected order and legacy comma-containing text must round-trip unchanged");
+                        "Control and Autocontrol must remain distinct and retain every status byte and selection order");
+                Path invalid = rewriteFirstEventField(file, root.resolve("invalid-" + file.getFileName()),
+                        "event_type", "UNKNOWN", file.equals(nativeFile));
+                try (ImportPlan ignored = new ImportCoordinator().analyze(invalid)) {
+                    throw new AssertionError("Unknown event types must fail before restoring records");
+                } catch (ImportValidationException expectedFailure) {
+                    // Both import paths reject unsupported event types before writing to the database.
+                }
             }
             AppPaths legacy = AppPaths.forDataRoot(root.resolve("legacy-service"));
             LegacyImportService legacyImporter = new LegacyImportService(legacy.databasePath().toString(), legacy);
@@ -123,18 +131,18 @@ public final class NativeExportRoundTripTest {
         }
     }
 
-    private static Path rewriteFirstStatus(Path source, Path destination, String status, boolean nativeFormat)
-            throws Exception {
+    private static Path rewriteFirstEventField(Path source, Path destination, String field,
+            String value, boolean nativeFormat) throws Exception {
         try (InputStream input = Files.newInputStream(source); Workbook workbook = WorkbookFactory.create(input)) {
             Sheet events = workbook.getSheet("events");
             int column = -1;
             for (Cell cell : events.getRow(0)) {
-                if ("status".equals(cell.getStringCellValue())) column = cell.getColumnIndex();
+                if (field.equals(cell.getStringCellValue())) column = cell.getColumnIndex();
             }
-            require(column >= 0, "The status fixture must have a status column");
+            require(column >= 0, "The events fixture must have a " + field + " column");
             replaceStringCell(events.getRow(1), column, nativeFormat
-                    ? "@V:" + java.util.Base64.getEncoder().encodeToString(status.getBytes(StandardCharsets.UTF_8))
-                    : status);
+                    ? "@V:" + java.util.Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8))
+                    : value);
             try (OutputStream output = Files.newOutputStream(destination)) { workbook.write(output); }
         }
         return destination;

@@ -739,7 +739,7 @@ public class BirdEventRepository {
         if (existingBird.isPresent()) {
             if (input.eventType() == EventType.RINGING) {
                 throw new IllegalArgumentException(
-                        "La anilla ya existe; elige Control o Recuperación."
+                        "La anilla ya existe. Elige Control, Autocontrol o Recuperación."
                 );
             }
             return existingBird.get();

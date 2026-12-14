@@ -105,12 +105,13 @@ public final class BirdEventUiTest {
                         "TURDUS PHILOMELOS",
                         "Mallorca",
                         "Recuperación de prueba",
-                        null,
-                        null,
+                        "GOOD",
+                        "example.pdf",
                         "OK",
                         List.of(
                                 EventType.RINGING,
                                 EventType.CONTROL,
+                                EventType.AUTOCONTROL,
                                 EventType.RECOVERY
                         )
                 ),
@@ -122,14 +123,20 @@ public final class BirdEventUiTest {
 
         require(labels.contains("Recuperación"),
                 "The card's own event type must remain the primary state");
-        require(labels.containsAll(List.of("Anillamiento", "Control", "Recuperación")),
+        require(labels.containsAll(List.of("Anillamiento", "Control", "Autocontrol", "Recuperación")),
                 "The preview should expose every phase as a visible chip");
         List<JLabel> journeyChips = descendants(card, JLabel.class).stream()
                 .filter(label -> label.getName() != null
                         && label.getName().startsWith("birdJourney-"))
                 .toList();
-        require(journeyChips.size() == 3,
-                "The ring's three phases should each have their own chip");
+        require(journeyChips.size() == 4,
+                "Each event type should have its own chip");
+        card.setSize(700, card.getPreferredSize().height);
+        descendants(card, Container.class).forEach(Container::doLayout);
+        for (JLabel chip : journeyChips) {
+            require(chip.getVisibleRect().getSize().equals(chip.getPreferredSize()),
+                    "All event types should fit beside a thumbnail on a narrow screen: " + chip.getText());
+        }
         require(journeyChips.stream()
                         .map(JLabel::getForeground)
                         .distinct()
@@ -185,9 +192,13 @@ public final class BirdEventUiTest {
                 "The bird-state selector should use the concise Estado label");
         require(!labels.contains("Latitud") && !labels.contains("Longitud"),
                 "Coordinates belong to places, not events");
-        require(descendants(panel, JComboBox.class).stream().anyMatch(combo ->
-                        containsItem(combo, EventType.RINGING)),
-                "The form should offer all bird event types");
+        JComboBox<?> types = descendants(panel, JComboBox.class).stream()
+                .filter(combo -> containsItem(combo, EventType.RINGING)).findFirst().orElseThrow();
+        require(types.getSelectedItem() == EventType.RINGING
+                        && types.getItemAt(1) == EventType.CONTROL
+                        && types.getItemAt(2) == EventType.AUTOCONTROL
+                        && types.getItemAt(3) == EventType.RECOVERY,
+                "Offer Autocontrol after Control and keep Anillamiento as the default");
     }
 
     public static void emptyDiaryOffersANewRecord() {
@@ -324,7 +335,7 @@ public final class BirdEventUiTest {
                     index + 1L,
                     index + 1L,
                     "V" + (30000 + index),
-                    control ? EventType.CONTROL : EventType.RINGING,
+                    control ? EventType.CONTROL : EventType.AUTOCONTROL,
                     "2026-08-24",
                     "10:30:00",
                     "TURDUS PHILOMELOS",
@@ -391,6 +402,13 @@ public final class BirdEventUiTest {
                 "The filtered selection should preserve the diary order");
         require(exportedSelection.get().activeFilters().contains("Tipo: Control"),
                 "The report should explain the active filter");
+        selectComboLabel(typeFilter, "Autocontrol");
+        waitForCardCount(panel, 15);
+        SwingUtilities.invokeAndWait(excel::doClick);
+        require(exportedSelection.get().eventIds().size() == 15
+                        && exportedSelection.get().eventIds().get(0) == 136L
+                        && exportedSelection.get().activeFilters().contains("Tipo: Autocontrol"),
+                "Selecting Autocontrol must exclude ordinary controls from the list and export");
     }
 
     public static void calendarExplainsDaysWithoutMatchingEntries()

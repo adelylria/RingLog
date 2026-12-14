@@ -99,11 +99,9 @@ public final class SchemaMigrationTest {
     private SchemaMigrationTest() {
     }
 
-    public static void freshDatabaseIsV8AndCurrentEntitiesGenerateStableKeys()
+    public static void freshDatabaseIsCurrentAndEntitiesGenerateStableKeys()
             throws Exception {
-        require(Database.SCHEMA_VERSION == 8,
-                "The application must expose schema version 8 from one shared constant");
-        Path directory = Files.createTempDirectory("ringlog-v8-fresh-");
+        Path directory = Files.createTempDirectory("ringlog-current-fresh-");
         Path database = directory.resolve("ringlog.db");
         try {
             Database.initialize(database.toString());
@@ -111,8 +109,8 @@ public final class SchemaMigrationTest {
 
             try (Connection connection = Database.getConnection(database.toString());
                  Statement statement = connection.createStatement()) {
-                require(singleLong(statement, "PRAGMA user_version") == 8,
-                        "A fresh database must be schema v8");
+                require(singleLong(statement, "PRAGMA user_version") == Database.SCHEMA_VERSION,
+                        "A fresh database must have the current schema");
                 requireColumns(statement, "environment_option", Set.of("stable_key", "category", "name", "active", "sort_order"));
                 requireColumns(statement, "bird_event", Set.of("temperature_celsius"));
                 requireColumns(statement, "place", Set.of(
@@ -151,7 +149,7 @@ public final class SchemaMigrationTest {
                 require(singleLong(statement, "PRAGMA quick_check") == 0,
                         "quick_check should return its only OK row");
                 try (ResultSet foreignKeys = statement.executeQuery("PRAGMA foreign_key_check")) {
-                    require(!foreignKeys.next(), "Fresh v8 data must satisfy foreign keys");
+                    require(!foreignKeys.next(), "Fresh data must satisfy foreign keys");
                 }
             }
             Database.validate(database.toString());
@@ -405,7 +403,7 @@ public final class SchemaMigrationTest {
         }
     }
 
-    private static void executeStatements(Statement statement, String schema) throws SQLException {
+    static void executeStatements(Statement statement, String schema) throws SQLException {
         StringBuilder sql = new StringBuilder();
         boolean trigger = false;
         for (String line : schema.lines().toList()) {
@@ -423,7 +421,7 @@ public final class SchemaMigrationTest {
                 trigger = false;
             }
         }
-        require(sql.isEmpty(), "The v2 fixture schema must be complete");
+        require(sql.isEmpty(), "The fixture schema must be complete");
     }
 
     private static void requireUuidKeys(Statement statement, String table) throws Exception {
@@ -665,7 +663,7 @@ public final class SchemaMigrationTest {
             """;
 
     public static void main(String[] args) throws Exception {
-        freshDatabaseIsV8AndCurrentEntitiesGenerateStableKeys();
+        freshDatabaseIsCurrentAndEntitiesGenerateStableKeys();
         exactPragmaZeroV2IsDetectedAsLogicalSchemaTwo();
         populatedV2DatabaseMigratesWithoutLosingValues();
         unknownOrNewerDatabasesAreRejectedWithoutRebuild();

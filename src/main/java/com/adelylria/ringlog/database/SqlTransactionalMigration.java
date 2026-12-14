@@ -13,6 +13,11 @@ public interface SqlTransactionalMigration extends SchemaMigration {
 
     void migrate(Connection connection) throws SQLException;
 
+    /** Dropping a referenced table would otherwise cascade deletes into its children. */
+    default boolean rebuildsReferencedTable() {
+        return false;
+    }
+
     default void validate(Connection connection) throws SQLException {
         // Optional step-specific validation; global integrity still runs before commit.
     }

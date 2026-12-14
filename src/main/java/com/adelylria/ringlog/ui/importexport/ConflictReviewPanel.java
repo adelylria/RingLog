@@ -26,6 +26,7 @@ import javax.swing.UIManager;
 import javax.swing.border.EmptyBorder;
 
 import com.adelylria.ringlog.importexport.service.ResolutionRequest;
+import com.adelylria.ringlog.model.EventType;
 import com.adelylria.ringlog.repository.MigrationConflictRepository.ConflictRecord;
 import com.adelylria.ringlog.ui.components.DateSelector;
 import com.adelylria.ringlog.ui.components.PageHeader;
@@ -423,12 +424,8 @@ public final class ConflictReviewPanel extends JPanel {
     }
 
     private static String eventTypeLabel(String eventType) {
-        return switch (safe(eventType).toUpperCase(Locale.ROOT)) {
-            case "RINGING" -> "Anillamiento";
-            case "CONTROL" -> "Control";
-            case "RECOVERY" -> "Recuperación";
-            default -> UiKit.display(eventType);
-        };
+        String code = safe(eventType).toUpperCase(Locale.ROOT);
+        return EventType.isDatabaseValue(code) ? EventType.fromDatabase(code).toString() : UiKit.display(eventType);
     }
 
     private String selectionMessage(ResolutionRequest.Type type) {

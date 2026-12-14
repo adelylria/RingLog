@@ -99,7 +99,7 @@ public class PlacePanel extends JPanel {
         page.add(new PageHeader(
                 "MAPA DE MEMORIA",
                 "Lugares",
-                "Lugares reutilizables para anillamientos, controles y recuperaciones.",
+                "Lugares reutilizables para anillamientos, controles, autocontroles y recuperaciones.",
                 action
         ), BorderLayout.NORTH);
 

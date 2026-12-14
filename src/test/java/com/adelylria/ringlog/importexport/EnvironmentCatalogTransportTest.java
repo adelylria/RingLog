@@ -54,6 +54,7 @@ public final class EnvironmentCatalogTransportTest {
             Path backup = new BackupExportService(source.databasePath().toString()).exportTo(root.resolve("backup")).file();
             Set<String> catalog = rows(source, CATALOG);
             Set<String> weather = rows(source, WEATHER);
+            restoreSchemaEight(root, nativeFile, catalog, weather);
             for (Path file : List.of(nativeFile, backup)) {
                 boolean nativeFormat = file.equals(nativeFile);
                 AppPaths target = AppPaths.forDataRoot(root.resolve("restore-" + file.getFileName()));
@@ -86,6 +87,26 @@ public final class EnvironmentCatalogTransportTest {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }
         }
+    }
+
+    private static void restoreSchemaEight(Path root, Path nativeFile, Set<String> catalog,
+            Set<String> weather) throws Exception {
+        Path previous = rewrite(nativeFile, root.resolve("schema-8.xlsx"), workbook -> {
+            for (Row row : workbook.getSheet("metadata")) {
+                if ("schema_version".equals(row.getCell(0).getStringCellValue())) {
+                    row.getCell(1).setCellValue("8");
+                }
+            }
+        });
+        AppPaths target = AppPaths.forDataRoot(root.resolve("restore-schema-8"));
+        try (ImportPlan plan = new ImportCoordinator().analyze(previous)) {
+            require("8".equals(plan.nativeModel().metadata().get("schema_version")), "Expected a schema 8 export");
+            new ImportTransactionService(target.databasePath().toString(), target).execute(plan);
+        }
+        require(catalog.equals(rows(target, CATALOG)), "Schema 8 restores custom environment options and order");
+        require(weather.equals(rows(target, WEATHER)), "Schema 8 keeps historical weather and temperatures");
+        require(rows(target, "SELECT event_type FROM bird_event").equals(Set.of("RINGING", "CONTROL")),
+                "Existing controls must never be reclassified as Autocontrol");
     }
 
     private static void localChangesAreNotOverwritten(Path root, Path file, String seed) throws Exception {

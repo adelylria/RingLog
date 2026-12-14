@@ -352,7 +352,7 @@ public class CapturePanel extends JPanel {
 
     public void prepareNew() {
         closeAttachmentPreview(false);
-        formGeneration++;
+        long generation = ++formGeneration;
         saving = false;
         if (photoEditor != null) photoEditor.reset(List.of());
         editingEventId = null;
@@ -397,6 +397,14 @@ public class CapturePanel extends JPanel {
         measurementInputs.values().forEach(MeasurementInput::clearError);
         changes.markClean();
         refreshCatalogs();
+
+        formScroll.getViewport().setViewPosition(new Point());
+        // Swing queues caret scrolling when we reset text fields and the status summary.
+        SwingUtilities.invokeLater(() -> {
+            if (generation == formGeneration && attachmentPage == null) {
+                formScroll.getViewport().setViewPosition(new Point());
+            }
+        });
     }
 
     public void setMutationActionsEnabled(boolean enabled) {
@@ -518,7 +526,7 @@ public class CapturePanel extends JPanel {
                 editing ? "Editar registro" : "Nuevo registro",
                 editing
                         ? "Corrige la ficha sin perder su historial, trazabilidad ni fotografías."
-                        : "Anillamiento, control o recuperación sin duplicar el ave ni el lugar.",
+                        : "Anillamiento, control, autocontrol o recuperación sin duplicar el ave ni el lugar.",
                 cancelButton
         ), BorderLayout.CENTER);
         headerHolder.revalidate();

@@ -96,6 +96,9 @@ public final class SchemaMigrationRegistryTest {
         require(new V7ToV8EnvironmentMigration().executionType()
                         == SchemaMigrationExecutionType.SQL_TRANSACTIONAL,
                 "The real v7 -> v8 migration must be SQL transactional");
+        require(new V8ToV9AutocontrolMigration().executionType()
+                        == SchemaMigrationExecutionType.SQL_TRANSACTIONAL,
+                "The real v8 -> v9 migration must be SQL transactional");
     }
 
     private static void requireFailure(ThrowingRunnable action, String message) {

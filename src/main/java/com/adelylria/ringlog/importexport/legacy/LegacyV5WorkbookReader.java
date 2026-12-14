@@ -42,6 +42,7 @@ import com.adelylria.ringlog.importexport.legacy.LegacyImportModel.SourceRecordR
 import com.adelylria.ringlog.importexport.legacy.LegacyImportModel.SpeciesRow;
 import com.adelylria.ringlog.importexport.legacy.LegacyImportModel.UnassignedPhotoRow;
 import com.adelylria.ringlog.importexport.legacy.LegacyImportModel.WarningRow;
+import com.adelylria.ringlog.model.EventType;
 
 /** Strict reader for the already normalized and reconciled migrator v5.2 output. */
 public final class LegacyV5WorkbookReader {
@@ -53,7 +54,6 @@ public final class LegacyV5WorkbookReader {
     private static final int MAX_CELL_CHARACTERS = 5_000_000;
     private static final long MAX_TOTAL_TEXT_CHARACTERS = 60_000_000L;
 
-    private static final Set<String> EVENT_TYPES = Set.of("RINGING", "CONTROL", "RECOVERY");
     private static final Set<String> REVIEW_STATES = Set.of("OK", "REVIEW");
     private static final Set<String> CONFLICT_STATES = Set.of(
             "PENDING_REVIEW", "RESOLVED", "ACCEPTED_CANONICAL", "ACCEPTED_ALTERNATIVE"
@@ -194,7 +194,7 @@ public final class LegacyV5WorkbookReader {
         List<EventRow> result = new ArrayList<>();
         for (Row row : rows(workbook, "events", EVENTS)) {
             String eventType = values.required(row, 2, "event_type");
-            if (!EVENT_TYPES.contains(eventType)) {
+            if (!EventType.isDatabaseValue(eventType)) {
                 throw new ImportValidationException("event_type no válido: " + eventType);
             }
             String review = values.required(row, 29, "review_status");

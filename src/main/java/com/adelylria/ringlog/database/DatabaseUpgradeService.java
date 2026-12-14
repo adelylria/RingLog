@@ -36,7 +36,8 @@ public final class DatabaseUpgradeService {
                         new V4ToV5PlaceRegionMigration(),
                         new V5ToV6CaptureMethodMigration(),
                         new V6ToV7TemperatureMigration(),
-                        new V7ToV8EnvironmentMigration()
+                        new V7ToV8EnvironmentMigration(),
+                        new V8ToV9AutocontrolMigration()
                 )),
                 new SchemaBackupService(),
                 new DatabaseIntegrityValidator(),
@@ -86,7 +87,7 @@ public final class DatabaseUpgradeService {
             }
             return new Inspection(detected.pragmaVersion(), SchemaState.READY);
         }
-        if (logicalVersion == 2 || logicalVersion == 4) {
+        if (logicalVersion == 2 || (logicalVersion >= 4 && logicalVersion < Database.SCHEMA_VERSION)) {
             return new Inspection(detected.pragmaVersion(), SchemaState.SQL_UPGRADE_REQUIRED);
         }
         throw new SQLException(
@@ -244,6 +245,10 @@ public final class DatabaseUpgradeService {
             int sourceSchema
     ) throws SQLException {
         boolean autoCommit = connection.getAutoCommit();
+        // SQLite only accepts foreign_keys changes outside a transaction. The dedicated
+        // upgrade connection still runs foreign_key_check before committing the rebuild.
+        boolean rebuild = migrations.stream().anyMatch(SqlTransactionalMigration::rebuildsReferencedTable);
+        if (rebuild) setForeignKeys(connection, false);
         connection.setAutoCommit(false);
         try {
             int expectedSource = sourceSchema;
@@ -258,11 +263,19 @@ public final class DatabaseUpgradeService {
             }
             integrityValidator.requireValid(connection, expectedSource);
             connection.commit();
-        } catch (SQLException | RuntimeException failure) {
+        } catch (SQLException | RuntimeException | Error failure) {
             rollback(connection, failure);
             throw failure;
-        } finally {
-            connection.setAutoCommit(autoCommit);
+        }
+        // Enabling auto-commit can commit partial DDL if rollback itself failed.
+        // Failed upgrades close this dedicated connection without reusing it.
+        connection.setAutoCommit(autoCommit);
+        if (rebuild) setForeignKeys(connection, true);
+    }
+
+    private static void setForeignKeys(Connection connection, boolean enabled) throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("PRAGMA foreign_keys = " + (enabled ? "ON" : "OFF"));
         }
     }
 
@@ -289,7 +302,7 @@ public final class DatabaseUpgradeService {
         }
     }
 
-    private static void rollback(Connection connection, Exception original) {
+    private static void rollback(Connection connection, Throwable original) {
         try {
             connection.rollback();
         } catch (SQLException rollbackFailure) {

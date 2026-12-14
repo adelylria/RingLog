@@ -124,6 +124,15 @@ public final class LegacyV5WorkbookReaderTest {
             Files.write(root.resolve("media").resolve(relative), new byte[]{9},
                     java.nio.file.StandardOpenOption.APPEND);
             requireFailure(() -> read(mediaWorkbook), "sha-256");
+
+            Path types = root.resolve("base/ringlog-import.xlsx");
+            editWorkbook(types, workbook -> workbook.getSheet("events")
+                    .getRow(1).getCell(2).setCellValue("AUTOCONTROL"));
+            require("AUTOCONTROL".equals(read(types).events().get(0).eventType()),
+                    "Autocontrol must be preserved as a distinct event type");
+            editWorkbook(types, workbook -> workbook.getSheet("events")
+                    .getRow(1).getCell(2).setCellValue("Autocontrol"));
+            requireFailure(() -> read(types), "event_type");
         } finally {
             deleteDirectory(root);
         }

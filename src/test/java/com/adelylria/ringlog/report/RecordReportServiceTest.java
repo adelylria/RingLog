@@ -238,7 +238,7 @@ public final class RecordReportServiceTest {
                     RecordReportFormat.EXCEL,
                     directory.resolve("federacion"),
                     reportRows(),
-                    List.of("Tipo: Control", "Fecha: agosto 2026")
+                    List.of("Lugar: ELS RAFALS", "Fecha: agosto 2026")
             );
 
             require(result.path().getFileName().toString().equals("federacion.xlsx"),
@@ -313,6 +313,9 @@ public final class RecordReportServiceTest {
                                         .getDataFormatString().equals("0"),
                         "Coordinates and integer counts should use appropriate formats");
                 Row second = records.getRow(5);
+                require(first.getCell(columns.get("Tipo")).getStringCellValue().equals("Control")
+                                && second.getCell(columns.get("Tipo")).getStringCellValue().equals("Autocontrol"),
+                        "Excel must distinguish controls from autocontroles");
                 require(second.getCell(columns.get("Anilla"))
                                 .getStringCellValue().equals("V6954"),
                         "Pagination must not omit the second filtered record");
@@ -324,7 +327,8 @@ public final class RecordReportServiceTest {
                         "Missing notes should be a truly blank Excel cell");
 
                 String summary = sheetText(workbook.getSheet("Resumen"));
-                require(summary.contains("Tipo: Control")
+                require(summary.contains("Lugar: ELS RAFALS")
+                                && summary.contains("Autocontrol")
                                 && summary.contains("Fecha: agosto 2026")
                                 && summary.contains("2"),
                         "The summary should explain the filters and result count");
@@ -371,6 +375,7 @@ public final class RecordReportServiceTest {
                 require(!first.contains("V6954"),
                         "A record must not start on the previous record's page");
                 require(second.contains("V6954")
+                                && second.contains("Autocontrol")
                                 && second.contains("TURDUS PHILOMELOS"),
                         "The second record should begin on its own page");
             }
@@ -778,7 +783,7 @@ public final class RecordReportServiceTest {
                 3,
                 "V6954",
                 "TURDUS PHILOMELOS",
-                EventType.CONTROL,
+                EventType.AUTOCONTROL,
                 "2026-08-23",
                 "18:35:00",
                 "ELS RAFALS",

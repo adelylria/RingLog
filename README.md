@@ -6,7 +6,7 @@ consultar el archivo como un diario, no como una tabla.
 
 ## Funciones principales
 
-- Creación, consulta y edición de registros de anillamiento, control y recuperación.
+- Creación, consulta y edición de registros de anillamiento, control, autocontrol y recuperación.
 - Regreso al archivo o al Diario conservando los filtros, los bloques cargados y la posición tras consultar o editar una ficha.
 - Catálogos reutilizables de aves, especies, lugares, métodos de captura y entorno.
 - Catálogos de métodos de captura y entorno para añadir, renombrar, desactivar y reactivar opciones desde sus propias secciones.
