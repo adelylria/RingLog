@@ -596,15 +596,42 @@ public final class BirdEventRepositoryTest {
         }
     }
 
+    public static void controlCanStartHistoryForABirdRingedElsewhere() throws Exception {
+        Path copy = copySeededDatabase();
+        try {
+            BirdEventRepository repository = new BirdEventRepository(copy.toString());
+            long first = repository.insert(eventInput(
+                    " ext-001 ", 1L, EventType.CONTROL, 1L, null
+            ));
+            BirdLookup bird = repository.findBirdByRingNumber("EXT-001").orElseThrow();
+            require(bird.speciesId() == 1L && bird.eventCount() == 1,
+                    "A first control should register the bird with the selected species and one event");
+            require(repository.findDetail(first).orElseThrow().eventType() == EventType.CONTROL
+                            && repository.findReportRows(List.of(first)).get(0).eventType() == EventType.CONTROL,
+                    "The detail and the report must show the control as entered");
+
+            long second = repository.insert(eventInput(
+                    "EXT-001", null, EventType.CONTROL, 2L, null
+            ));
+            List<BirdEventTimelineItem> history = repository.findEventsByBird(bird.id());
+            require(repository.findDetail(second).orElseThrow().birdId() == bird.id()
+                            && history.size() == 2 && history.stream().allMatch(item ->
+                            item.historyEventTypes().equals(List.of(EventType.CONTROL))),
+                    "Further controls must share the bird without inventing a ringing event");
+        } finally {
+            Files.deleteIfExists(copy);
+        }
+    }
+
     public static void eventCreationRejectsInvalidBirdLifecycle() throws Exception {
         Path copy = copySeededDatabase();
         try {
             BirdEventRepository repository = new BirdEventRepository(copy.toString());
-            requireThrows(
+            requireThrowsContaining(
                     () -> repository.insert(eventInput(
                             "UNKNOWN-01", null, EventType.CONTROL, 1L, null
                     )),
-                    "An unknown bird cannot receive a control"
+                    "especie", "The first control requires a species"
             );
             requireThrows(
                     () -> repository.insert(eventInput(
@@ -612,6 +639,14 @@ public final class BirdEventRepositoryTest {
                     )),
                     "An unknown bird cannot receive an autocontrol"
             );
+            requireThrows(
+                    () -> repository.insert(eventInput(
+                            "UNKNOWN-01", 1L, EventType.RECOVERY, 1L, null
+                    )),
+                    "An unknown bird cannot receive a recovery"
+            );
+            require(repository.findBirdByRingNumber("UNKNOWN-01").isEmpty(),
+                    "Rejected entries must not create a bird");
             requireThrows(
                     () -> repository.insert(eventInput(
                             "TEST-HISTORY", 1L, EventType.RINGING, 1L, null
@@ -1243,6 +1278,7 @@ public final class BirdEventRepositoryTest {
             placeCatalogKeepsOnlyTheNewestDefaultPlace();
             placeCatalogRejectsNonFiniteCoordinatesClearly();
             ringingAndControlReuseOneBirdInsideTransactions();
+            controlCanStartHistoryForABirdRingedElsewhere();
             eventCreationRejectsInvalidBirdLifecycle();
             eventCreationRejectsInvalidMeasurements();
             ambientTemperatureIsOptionalIndependentAndBounded();

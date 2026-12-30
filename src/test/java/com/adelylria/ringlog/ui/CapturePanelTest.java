@@ -3,6 +3,8 @@ package com.adelylria.ringlog.ui;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Window;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
@@ -27,11 +29,14 @@ import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
 import javax.swing.ScrollPaneConstants;
 
+import com.adelylria.ringlog.database.Database;
 import com.adelylria.ringlog.model.EventType;
 import com.adelylria.ringlog.model.BirdStatuses;
 import com.adelylria.ringlog.model.BirdStatusCatalog;
 import com.adelylria.ringlog.model.input.BirdEventInput;
+import com.adelylria.ringlog.model.input.SpeciesInput;
 import com.adelylria.ringlog.model.view.BirdEventDetail;
+import com.adelylria.ringlog.model.view.BirdLookup;
 import com.adelylria.ringlog.model.view.PlaceSummary;
 import com.adelylria.ringlog.model.view.SpeciesOption;
 import com.adelylria.ringlog.repository.BirdEventRepository;
@@ -102,6 +107,60 @@ public final class CapturePanelTest {
         });
         SwingUtilities.invokeAndWait(() -> require(find(panel, JScrollPane.class).getViewport().getViewPosition().y == 0,
                 "Deferred caret updates from cleared fields must not scroll the new record down"));
+    }
+
+    public static void firstControlUsesTheSelectedSpeciesAndOneLookup() throws Exception {
+        Path directory = Files.createTempDirectory("ringlog-control-");
+        Path database = directory.resolve("ringlog.db");
+        try {
+            Database.initialize(database.toString());
+            CatalogRepository catalog = new CatalogRepository(database.toString());
+            catalog.insertSpecies(new SpeciesInput(null, "Turdus philomelos", "Zorzal común"));
+            long robin = catalog.insertSpecies(new SpeciesInput(null, "Erithacus rubecula", "Petirrojo europeo"));
+            AtomicInteger lookups = new AtomicInteger();
+            BirdEventRepository events = new BirdEventRepository(database.toString()) {
+                @Override public Optional<BirdLookup> findBirdByRingNumber(String ring) {
+                    lookups.incrementAndGet();
+                    return super.findBirdByRingNumber(ring);
+                }
+            };
+            AtomicLong saved = new AtomicLong();
+            CapturePanel[] holder = new CapturePanel[1];
+            SwingUtilities.invokeAndWait(() -> holder[0] = new CapturePanel(events, catalog, saved::set, () -> { }));
+            CapturePanel panel = holder[0];
+            JComboBox<?> species = findNamed(panel, "speciesField", JComboBox.class);
+            JComboBox<?> type = fieldLabeled(panel, "Tipo de registro *", JComboBox.class);
+            JLabel hint = findLabel(panel, "Escribe una anilla para comprobar su historial.");
+            waitFor(() -> species.getItemCount() == 2, "The species catalog should load");
+            SwingUtilities.invokeAndWait(() -> {
+                type.setSelectedItem(EventType.CONTROL);
+                JTextField ring = findNamed(panel, "ringNumberField", JTextField.class);
+                ring.setText("ext-002");
+                ring.postActionEvent();
+            });
+            waitFor(() -> hint.getText().contains("control"),
+                    "A missing ring should explain that a control can start the history");
+            SwingUtilities.invokeAndWait(() -> {
+                require(species.isEnabled(), "A first control must allow choosing the species");
+                species.setSelectedIndex(((SpeciesOption) species.getItemAt(0)).id() == robin ? 0 : 1);
+                type.setSelectedItem(EventType.RINGING);
+                require(hint.getText().contains("anillamiento"), "The hint must follow the selected type");
+                type.setSelectedItem(EventType.CONTROL);
+                require(hint.getText().contains("control") && !hint.getText().contains("anillamiento"),
+                        "Switching back to Control must not promise a new ringing");
+                findNamed(panel, "saveEventButton", JButton.class).doClick();
+            });
+            waitFor(() -> saved.get() > 0, "A control should save without a previous ringing");
+            BirdEventDetail detail = events.findDetail(saved.get()).orElseThrow();
+            require(detail.eventType() == EventType.CONTROL && detail.speciesId() == robin
+                            && detail.ringNumber().equals("EXT-002"),
+                    "Saving from the form must preserve the control, ring and species");
+            require(lookups.get() == 1, "Changing the event type should reuse the ring lookup");
+        } finally {
+            Files.deleteIfExists(database);
+            Files.deleteIfExists(directory.resolve(".ringlog.db.init.lock"));
+            Files.deleteIfExists(directory);
+        }
     }
 
     public static void saveActionStaysOutsideScrollableFields() {
@@ -1038,6 +1097,7 @@ public final class CapturePanelTest {
         decimalCommaIsAccepted();
         formNeverScrollsHorizontally();
         newRecordsStartAtTopAfterSwingUpdatesTheFields();
+        firstControlUsesTheSelectedSpeciesAndOneLookup();
         saveActionStaysOutsideScrollableFields();
         formDoesNotExposeRawCaptureCode();
         dateSelectorUsesSpanishMonthsAndCorrectsInvalidDays();

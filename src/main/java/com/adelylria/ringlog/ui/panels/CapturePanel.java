@@ -109,6 +109,7 @@ public class CapturePanel extends JPanel {
     private final JLabel statusLabel;
     private final JButton saveButton;
     private final Timer ringLookupTimer;
+    private boolean ringNotInDiary;
     private final JPanel headerHolder;
     private final CardLayout pages = new CardLayout();
     private JScrollPane formScroll;
@@ -297,6 +298,7 @@ public class CapturePanel extends JPanel {
             }
         });
         ringNumberField.addActionListener(event -> lookupRing());
+        eventTypeCombo.addActionListener(event -> updateMissingRingHint());
     }
 
     private void openAttachmentPreview(List<String> files, int index) {
@@ -930,7 +932,7 @@ public class CapturePanel extends JPanel {
                     statusLabel.setText(editing
                             ? "Revisa los cambios antes de guardarlos."
                             : options.species().isEmpty()
-                                    ? "No hay especies activas para crear un anillamiento."
+                                    ? "No hay especies activas para registrar un ave nueva."
                                     : "Completa los datos del momento que quieres guardar.");
                 } catch (InterruptedException exception) {
                     Thread.currentThread().interrupt();
@@ -954,6 +956,7 @@ public class CapturePanel extends JPanel {
     }
 
     private void scheduleRingLookup() {
+        ringNotInDiary = false;
         if (editingEventId != null) {
             return;
         }
@@ -966,6 +969,15 @@ public class CapturePanel extends JPanel {
         ringLookupTimer.restart();
     }
 
+    private void updateMissingRingHint() {
+        if (!ringNotInDiary || editingEventId != null) return;
+        birdLookupLabel.setText(switch ((EventType) eventTypeCombo.getSelectedItem()) {
+            case RINGING -> "El anillamiento será el primer registro de esta anilla en tu diario.";
+            case CONTROL -> "Esta anilla no figura en tu diario. Se guardará solo el control.";
+            case AUTOCONTROL, RECOVERY -> "Este tipo de registro requiere una anilla que ya figure en tu diario.";
+        });
+    }
+
     private void lookupRing() {
         if (editingEventId != null) {
             return;
@@ -974,6 +986,9 @@ public class CapturePanel extends JPanel {
         if (requestedRing.isBlank()) {
             return;
         }
+        ringLookupTimer.stop();
+        ringNotInDiary = false;
+        long generation = formGeneration;
         birdLookupLabel.setText("Comprobando la anilla…");
 
         new SwingWorker<Optional<BirdLookup>, Void>() {
@@ -984,7 +999,7 @@ public class CapturePanel extends JPanel {
 
             @Override
             protected void done() {
-                if (!requestedRing.equals(normalizedRing()) || saving) {
+                if (generation != formGeneration || !requestedRing.equals(normalizedRing()) || saving) {
                     return;
                 }
                 try {
@@ -1004,9 +1019,8 @@ public class CapturePanel extends JPanel {
                         );
                     } else {
                         speciesCombo.setEnabled(true);
-                        birdLookupLabel.setText(
-                                "Anilla nueva · se creará con su primer anillamiento."
-                        );
+                        ringNotInDiary = true;
+                        updateMissingRingHint();
                     }
                 } catch (InterruptedException exception) {
                     Thread.currentThread().interrupt();

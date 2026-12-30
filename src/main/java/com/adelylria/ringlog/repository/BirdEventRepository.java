@@ -745,14 +745,15 @@ public class BirdEventRepository {
             return existingBird.get();
         }
 
-        if (input.eventType() != EventType.RINGING) {
+        // A bird ringed by someone else can enter this diary with a control.
+        if (input.eventType() != EventType.RINGING && input.eventType() != EventType.CONTROL) {
             throw new IllegalArgumentException(
-                    "La anilla no existe; primero debe registrarse un anillamiento."
+                    "El primer registro de una anilla en tu diario debe ser un anillamiento o un control."
             );
         }
         if (input.speciesId() == null) {
             throw new IllegalArgumentException(
-                    "Selecciona la especie para la nueva anilla."
+                    "Selecciona la especie para el primer registro de esta anilla."
             );
         }
         BirdEntity bird = new BirdEntity(
